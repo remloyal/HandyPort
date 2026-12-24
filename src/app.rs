@@ -3,7 +3,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use cpui::{FileDialog, Font, Rect, Sizing, Ui};
+use cpui::{Appearance, Color, FileDialog, Font, Key, Rect, Shortcut, Sizing, Theme, Ui};
 
 use crate::session::{
     CustomRule, EncodingKind, EntryKind, ImageFormat, Kind, LineEnding, Protocol, Session, Status,
@@ -11,7 +11,7 @@ use crate::session::{
 };
 use crate::spectrum::magnitude_spectrum;
 use crate::share::LogShare;
-use crate::storage::{Config, SendHistory};
+use crate::storage::{Config, SendHistory, load_commands, save_commands};
 use crate::transport::{
     FlowKind, HidEntry, ParityKind, PortEntry, StopBitsKind, WakeSlot, list_hid_devices, list_ports,
     parse_hex_u16,
@@ -51,11 +51,185 @@ pub struct App {
     share: Option<LogShare>,
     send_history: SendHistory,
     upload_url: String,
+    appearance_choice: u8,
+    commands: Vec<(String, String)>,
+    send_collapsed: bool,
+    fullscreen: bool,
+    titlebar_dark: Option<bool>,
+}
+
+fn appearance_from_choice(choice: u8) -> Appearance {
+    match choice {
+        1 => Appearance::Light,
+        2 => Appearance::System,
+        _ => Appearance::Dark,
+    }
+}
+
+fn appearance_name(choice: u8) -> &'static str {
+    match choice {
+        1 => "light",
+        2 => "system",
+        _ => "dark",
+    }
+}
+
+/// 当前选择应使用的深色/浅色（跟随系统时读取 Windows 个性化设置）。
+fn target_dark(choice: u8) -> bool {
+    match choice {
+        0 => true,
+        1 => false,
+        _ => system_prefers_dark(),
+    }
+}
+
+#[cfg(windows)]
+fn system_prefers_dark() -> bool {
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn RegGetValueW(
+            hkey: isize,
+            subkey: *const u16,
+            value: *const u16,
+            flags: u32,
+            value_type: *mut u32,
+            data: *mut core::ffi::c_void,
+            data_size: *mut u32,
+        ) -> i32;
+    }
+    const HKEY_CURRENT_USER: isize = 0x80000001u32 as i32 as isize;
+    const RRF_RT_REG_DWORD: u32 = 0x0000_0010;
+    let subkey: Vec<u16> = "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let value: Vec<u16> = "AppsUseLightTheme"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut data: u32 = 1;
+    let mut size = std::mem::size_of::<u32>() as u32;
+    let result = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            subkey.as_ptr(),
+            value.as_ptr(),
+            RRF_RT_REG_DWORD,
+            std::ptr::null_mut(),
+            &mut data as *mut u32 as *mut core::ffi::c_void,
+            &mut size,
+        )
+    };
+    result == 0 && data == 0
+}
+
+#[cfg(not(windows))]
+fn system_prefers_dark() -> bool {
+    false
+}
+
+/// 立即刷新 Windows 原生标题栏的深色/浅色状态（否则切换后要等窗口重新激活才变化）。
+#[cfg(windows)]
+fn apply_windows_titlebar(ui: &Ui<'_>, dark: bool) {
+    use cpui::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    #[link(name = "dwmapi")]
+    unsafe extern "system" {
+        fn DwmSetWindowAttribute(
+            hwnd: isize,
+            attribute: u32,
+            value: *const core::ffi::c_void,
+            size: u32,
+        ) -> i32;
+    }
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn SetWindowPos(
+            hwnd: isize,
+            after: isize,
+            x: i32,
+            y: i32,
+            cx: i32,
+            cy: i32,
+            flags: u32,
+        ) -> i32;
+        fn RedrawWindow(
+            hwnd: isize,
+            rect: *const core::ffi::c_void,
+            region: isize,
+            flags: u32,
+        ) -> i32;
+    }
+
+    let Ok(handle) = ui.window_handle() else {
+        return;
+    };
+    let RawWindowHandle::Win32(win32) = handle.as_raw() else {
+        return;
+    };
+    let hwnd = win32.hwnd.get();
+    let value: i32 = i32::from(dark);
+    const SWP_NOSIZE: u32 = 0x0001;
+    const SWP_NOMOVE: u32 = 0x0002;
+    const SWP_NOZORDER: u32 = 0x0004;
+    const SWP_NOACTIVATE: u32 = 0x0010;
+    const SWP_FRAMECHANGED: u32 = 0x0020;
+    const RDW_INVALIDATE: u32 = 0x0001;
+    const RDW_UPDATENOW: u32 = 0x0100;
+    const RDW_ALLCHILDREN: u32 = 0x0080;
+    const RDW_FRAME: u32 = 0x0400;
+    unsafe {
+        // Windows 10 2004+ 使用属性 20，旧版本使用 19
+        for attribute in [20u32, 19u32] {
+            if DwmSetWindowAttribute(
+                hwnd,
+                attribute,
+                &value as *const i32 as *const core::ffi::c_void,
+                4,
+            ) == 0
+            {
+                break;
+            }
+        }
+        // 强制非客户区立即重绘
+        SetWindowPos(
+            hwnd,
+            0,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        );
+        RedrawWindow(
+            hwnd,
+            std::ptr::null(),
+            0,
+            RDW_FRAME | RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN,
+        );
+    }
+}
+
+#[cfg(not(windows))]
+fn apply_windows_titlebar(_ui: &Ui<'_>, _dark: bool) {}
+
+/// 列表选中行背景：在明暗主题下都带明显的强调色。
+fn selection_background(theme: &Theme) -> Color {
+    if theme.is_dark() {
+        theme.background.mix(theme.accent, 0.45)
+    } else {
+        theme.background.mix(theme.accent, 0.32)
+    }
 }
 
 impl Default for App {
     fn default() -> Self {
         let config = Config::load();
+        let appearance_choice = match config.appearance.as_str() {
+            "light" => 1,
+            "system" => 2,
+            _ => 0,
+        };
         let mut app = Self {
             sessions: Vec::new(),
             active: 1,
@@ -68,6 +242,11 @@ impl Default for App {
             share: None,
             send_history: SendHistory::load(),
             upload_url: config.upload_url,
+            appearance_choice,
+            commands: load_commands(),
+            send_collapsed: false,
+            fullscreen: false,
+            titlebar_dark: None,
         };
         app.sessions.push(Session::new(1, "会话 1".to_string()));
         app
@@ -120,32 +299,193 @@ impl App {
         }
     }
 
-    fn tabs_ui(&mut self, ui: &mut Ui<'_>) {
-        let tabs: Vec<(usize, String)> = self
-            .sessions
-            .iter()
-            .map(|s| {
-                let mark = match s.status {
-                    Status::Open(_) => " ●",
-                    Status::Error(_) => " !",
-                    Status::Closed => "",
-                };
-                (s.id, format!("{}{}", s.title, mark))
-            })
-            .collect();
-        let mut closed: Option<usize> = None;
-        ui.row().w_fill().gap(8.0).items_center().children(|ui| {
-            ui.tabs(&mut self.active, &tabs).closable(&mut closed);
-            if ui.button("+").tooltip("新建会话").clicked() {
-                self.add_session();
+    fn sidebar_ui(&mut self, ui: &mut Ui<'_>) {
+        let theme = ui.theme();
+        let selected_bg = selection_background(&theme);
+        ui.column()
+            .w(200.0)
+            .h_fill()
+            .bg_surface()
+            .bordered()
+            .rounded_md()
+            .p(8.0)
+            .gap(6.0)
+            .children(|ui| {
+                ui.row().w_fill().gap(6.0).items_center().children(|ui| {
+                    ui.text("串口助手").font_semibold().text_size(15.0);
+                    ui.spacer();
+                    if ui.button("+").small().tooltip("新建会话").clicked() {
+                        self.add_session();
+                    }
+                });
+                ui.separator();
+                let mut switch_to: Option<usize> = None;
+                let mut close_id: Option<usize> = None;
+                ui.scroll().w_fill().h_fill().gap(4.0).children(|ui| {
+                    for session in &self.sessions {
+                        let id = session.id;
+                        let active = id == self.active;
+                        let title = session.title.clone();
+                        let dot = match &session.status {
+                            Status::Open(_) => theme.success,
+                            Status::Error(_) => theme.warning,
+                            Status::Closed => theme.danger,
+                        };
+                        let title_color = if active { theme.accent } else { theme.foreground };
+                        let (_, response) = ui
+                            .row()
+                            .w_fill()
+                            .gap(6.0)
+                            .items_center()
+                            .px(6.0)
+                            .py(4.0)
+                            .rounded_sm()
+                            .when(active, |row| row.bg(selected_bg).border(1, theme.accent))
+                            .children_with_response(|ui| {
+                                ui.text("●").text_sm().text_color(dot);
+                                ui.text(&title)
+                                    .text_sm()
+                                    .mono()
+                                    .text_color(title_color)
+                                    .w_fill()
+                                    .truncate();
+                                if ui.button("×").small().ghost().tooltip("关闭会话").clicked() {
+                                    close_id = Some(id);
+                                }
+                            });
+                        if response.clicked() {
+                            switch_to = Some(id);
+                        }
+                    }
+                });
+                if let Some(id) = switch_to {
+                    self.active = id;
+                }
+                if let Some(id) = close_id {
+                    self.close_session(id);
+                }
+                ui.separator();
+                if ui.button("设置").small().w_fill().clicked() {
+                    ui.open_dialog("settings");
+                }
+            });
+    }
+
+    fn handle_shortcuts(&mut self, ui: &mut Ui<'_>) {
+        let idx = self.active_index();
+        // Ctrl+Q 打开/关闭当前串口或 HID
+        if ui.shortcut_pressed(Shortcut::new('q').ctrl()) {
+            if self.sessions.get(idx).is_some_and(|s| s.kind == Kind::Hid) && !self.hid.loaded {
+                refresh_hid(&mut self.hid);
             }
-            ui.spacer();
-            if ui.button("设置").small().tooltip("上传接口、发送历史等设置").clicked() {
-                ui.open_dialog("settings");
+            let wake = self.wake.clone();
+            let hid_devices = self.hid.devices.clone();
+            if let Some(session) = self.sessions.get_mut(idx) {
+                if session.is_open() {
+                    session.close();
+                } else {
+                    match session.kind {
+                        Kind::Com => session.open_com(&wake),
+                        Kind::Hid => match hid_devices
+                            .iter()
+                            .find(|d| d.path_key == session.hid.device_path)
+                        {
+                            Some(entry) => session.open_hid(entry, &wake),
+                            None => {
+                                let message = "请选择 HID 设备".to_string();
+                                session.last_error = Some(message.clone());
+                                session.toast = Some(message.clone());
+                                session.status = Status::Error(message.clone());
+                                session.push_note(message, EntryKind::Error);
+                            }
+                        },
+                    }
+                }
             }
+        }
+        if ui.shortcut_pressed(Shortcut::new('t').ctrl()) {
+            self.send_collapsed = !self.send_collapsed;
+        }
+        if ui.shortcut_pressed(Shortcut::new('q').alt()) {
+            self.fullscreen = !self.fullscreen;
+            ui.set_fullscreen(self.fullscreen);
+        }
+        if ui.shortcut_pressed(Shortcut::new('w').alt()) {
+            if let Some(session) = self.sessions.get_mut(idx) {
+                session.auto_scroll = !session.auto_scroll;
+            }
+        }
+        // 鼠标悬停在日志区时 Ctrl+A 全选日志行（不影响输入框内的全选）
+        if ui.shortcut_pressed(Shortcut::command('a')) {
+            if let Some(session) = self.sessions.get_mut(idx) {
+                if session.log_hovered {
+                    session.select_all_log();
+                }
+            }
+        }
+        if ui.shortcut_pressed(Shortcut::new('e').alt()) {
+            if let Some(session) = self.sessions.get_mut(idx) {
+                session.toggle_hex_text();
+            }
+        }
+        if ui.shortcut_pressed(Shortcut::new('d').alt()) {
+            if let Some(session) = self.sessions.get_mut(idx) {
+                session.toggle_timestamp();
+            }
+        }
+        if ui.shortcut_pressed(Shortcut::new(Key::F2)) {
+            if let Some(session) = self.sessions.get_mut(idx) {
+                session.format_json();
+            }
+        }
+        if ui.shortcut_pressed(Shortcut::new(Key::F3)) {
+            if let Some(session) = self.sessions.get_mut(idx) {
+                session.merge_lines();
+            }
+        }
+    }
+
+    fn commands_dialog_ui(&mut self, ui: &mut Ui<'_>) {
+        let mut save = false;
+        ui.dialog("commands").title("编辑快捷命令").children(|ui| {
+            ui.text("点击快捷命令按钮会把内容填入发送框并发送（受当前 HEX 发送 / 行尾设置影响）")
+                .text_sm()
+                .muted();
+            let mut remove: Option<usize> = None;
+            for index in 0..self.commands.len() {
+                ui.row().w_fill().gap(6.0).items_center().children(|ui| {
+                    ui.text_input(&mut self.commands[index].0)
+                        .w(96)
+                        .placeholder("名称");
+                    ui.text_input(&mut self.commands[index].1)
+                        .w(260)
+                        .mono()
+                        .placeholder("发送内容");
+                    if ui.button("删除").small().clicked() {
+                        remove = Some(index);
+                    }
+                });
+            }
+            if let Some(index) = remove {
+                self.commands.remove(index);
+            }
+            ui.row().w_fill().gap(8.0).items_center().children(|ui| {
+                if ui.button("+ 添加命令").small().clicked() {
+                    self.commands
+                        .push((format!("命令{}", self.commands.len() + 1), String::new()));
+                }
+                ui.spacer();
+                if ui.button("关闭").clicked() {
+                    ui.close_dialog("commands");
+                }
+                if ui.button("保存").primary().clicked() {
+                    save = true;
+                    ui.close_dialog("commands");
+                }
+            });
         });
-        if let Some(id) = closed {
-            self.close_session(id);
+        if save {
+            let _ = save_commands(&self.commands);
         }
     }
 
@@ -157,31 +497,101 @@ impl App {
         let share = &mut self.share;
         let history = &mut self.send_history;
         let upload_url = &mut self.upload_url;
+        let commands = &self.commands;
+        let send_collapsed = &mut self.send_collapsed;
         let session = &mut self.sessions[idx];
+        let theme = ui.theme();
 
+        ui.row().w_fill().gap(8.0).items_center().children(|ui| {
+            ui.text(&session.title).font_semibold().text_size(16.0);
+            let (status_text, status_color) = match &session.status {
+                Status::Closed => ("未连接".to_string(), theme.danger),
+                Status::Open(_) => ("已连接".to_string(), theme.success),
+                Status::Error(message) => (format!("错误: {message}"), theme.danger),
+            };
+            ui.text(status_text)
+                .text_sm()
+                .text_color(status_color)
+                .truncate();
+            ui.spacer();
+            ui.text(format!("RX {}  TX {}", session.rx_bytes, session.tx_bytes))
+                .mono()
+                .text_sm()
+                .muted();
+        });
         connection_ui(ui, session, ports, hid, wake);
-        receive_toolbar_ui(ui, session, pending_save, share, upload_url);
-        if session.protocol == Protocol::Custom {
-            custom_ui(ui, session);
+        // 日志 / 可视化视图切换标签（图表独占主内容区，显示面积更大）
+        let previous_viz = session.viz;
+        let viz_tabs = [
+            (VizMode::Off, "日志"),
+            (VizMode::Curve, "曲线绘图器"),
+            (VizMode::Values, "数值显示"),
+            (VizMode::Spectrum, "频谱图"),
+            (VizMode::Image, "图像调试"),
+        ];
+        if ui
+            .tabs(&mut session.viz, &viz_tabs)
+            .line()
+            .changed()
+            && session.viz != previous_viz
+        {
+            match session.viz {
+                VizMode::Curve | VizMode::Values | VizMode::Spectrum => {
+                    session.apply_wave_rule();
+                }
+                VizMode::Image => session.clear_image(),
+                VizMode::Off => {}
+            }
         }
-        log_ui(ui, session);
         match session.viz {
-            VizMode::Off => {}
+            VizMode::Off => log_ui(ui, session),
             VizMode::Curve => curve_ui(ui, session),
             VizMode::Values => values_ui(ui, session),
             VizMode::Spectrum => spectrum_ui(ui, session),
             VizMode::Image => image_ui(ui, session),
         }
-        send_ui(ui, session, history);
-        if session.protocol == Protocol::ModbusRtu {
-            modbus_ui(ui, session);
+        receive_toolbar_ui(ui, session, pending_save, share, upload_url);
+        if session.protocol == Protocol::Custom {
+            custom_ui(ui, session);
         }
-        status_ui(ui, session);
+        if *send_collapsed {
+            ui.row().w_fill().gap(8.0).items_center().children(|ui| {
+                ui.text("发送栏已收起（Ctrl+T 展开）").text_sm().muted();
+                ui.spacer();
+                if ui.button("展开发送栏").small().clicked() {
+                    *send_collapsed = false;
+                }
+            });
+        } else {
+            send_ui(ui, session, history, commands);
+            if session.protocol == Protocol::ModbusRtu {
+                modbus_ui(ui, session);
+            }
+        }
     }
 
     fn settings_ui(&mut self, ui: &mut Ui<'_>) {
         let mut save = false;
         ui.dialog("settings").title("设置").children(|ui| {
+            ui.text("外观").text_sm().muted();
+            let themes = [(0u8, "深色"), (1, "浅色"), (2, "跟随系统")];
+            if ui
+                .select(&mut self.appearance_choice, &themes)
+                .w(120)
+                .changed()
+            {
+                ui.set_appearance(appearance_from_choice(self.appearance_choice));
+                // 立即刷新原生标题栏并持久化，避免需要切到后台再恢复才生效/重启丢失
+                let dark = target_dark(self.appearance_choice);
+                self.titlebar_dark = Some(dark);
+                apply_windows_titlebar(ui, dark);
+                let _ = Config {
+                    upload_url: self.upload_url.trim().to_string(),
+                    appearance: appearance_name(self.appearance_choice).to_string(),
+                }
+                .save();
+            }
+            ui.separator();
             ui.text("上传接口").text_sm().muted();
             let submitted = ui
                 .text_input(&mut self.upload_url)
@@ -212,6 +622,16 @@ impl App {
             ui.text(format!("数据目录: {}", crate::storage::data_dir().display()))
                 .text_sm()
                 .muted();
+            ui.separator();
+            ui.text("快捷键").text_sm().muted();
+            for line in [
+                "Ctrl+Q 打开/关闭当前串口    Ctrl+T 收起/展开发送栏",
+                "Alt+Q 全屏    Alt+W 滚屏/固定",
+                "Alt+E HEX↔文本    Alt+D 时间戳↔时间",
+                "F2 格式化 JSON    F3 合并为一行    Ctrl+A 全选日志  Ctrl+C 复制选中日志",
+            ] {
+                ui.text(line).text_sm().muted();
+            }
             ui.row()
                 .w_fill()
                 .gap(8.0)
@@ -230,6 +650,7 @@ impl App {
             self.upload_url = self.upload_url.trim().to_string();
             let _ = Config {
                 upload_url: self.upload_url.clone(),
+                appearance: appearance_name(self.appearance_choice).to_string(),
             }
             .save();
         }
@@ -238,6 +659,13 @@ impl App {
 
 impl cpui::App for App {
     fn ui(&mut self, ui: &mut Ui<'_>) {
+        // 每帧按配置强制同步外观（含窗口标题栏明暗），避免启动时被系统主题覆盖
+        ui.set_appearance(appearance_from_choice(self.appearance_choice));
+        let dark = target_dark(self.appearance_choice);
+        if self.titlebar_dark != Some(dark) {
+            self.titlebar_dark = Some(dark);
+            apply_windows_titlebar(ui, dark);
+        }
         if let Ok(mut slot) = self.wake.lock() {
             *slot = Some(ui.waker());
         }
@@ -245,6 +673,7 @@ impl cpui::App for App {
             self.refresh_ports();
         }
         self.pump_all();
+        self.handle_shortcuts(ui);
 
         // 保存日志对话框返回
         let save_path = ui
@@ -271,18 +700,25 @@ impl cpui::App for App {
             }
         }
 
-        ui.column()
+        ui.row()
             .w_fill()
             .h_fill()
-            .p(8.0)
-            .gap(6.0)
+            .px(10.0)
+            .pt(14.0)
+            .pb(10.0)
+            .gap(8.0)
             .children(|ui| {
-                self.tabs_ui(ui);
-                ui.separator();
-                let idx = self.active_index();
-                if idx < self.sessions.len() {
-                    self.session_ui(ui, idx);
-                }
+                self.sidebar_ui(ui);
+                ui.column()
+                    .w_fill()
+                    .h_fill()
+                    .gap(6.0)
+                    .children(|ui| {
+                        let idx = self.active_index();
+                        if idx < self.sessions.len() {
+                            self.session_ui(ui, idx);
+                        }
+                    });
             });
 
         // 日志框选后按 Ctrl+C 复制（鼠标悬停在日志区时生效，避免抢占输入框的复制）
@@ -301,6 +737,7 @@ impl cpui::App for App {
         }
 
         self.settings_ui(ui);
+        self.commands_dialog_ui(ui);
 
         // 一次性提示（包含本帧交互与后台事件触发的提示）
         let toasts: Vec<String> = self
@@ -688,10 +1125,9 @@ fn receive_toolbar_ui(
     let mut display_dirty = false;
     let mut encoding_changed = false;
     let previous_protocol = session.protocol;
-    let previous_viz = session.viz;
     ui.row()
         .w_fill()
-        .gap(8.0)
+        .gap(6.0)
         .items_center()
         .flex_wrap()
         .children(|ui| {
@@ -704,7 +1140,7 @@ fn receive_toolbar_ui(
             let encoding_opts = [(EncodingKind::Utf8, "UTF-8"), (EncodingKind::Gbk, "GBK")];
             if ui
                 .select(&mut session.encoding, &encoding_opts)
-                .w(96)
+                .w(92)
                 .disabled(session.show_hex)
                 .tooltip("ASCII 显示与文本发送编码")
                 .changed()
@@ -718,16 +1154,18 @@ fn receive_toolbar_ui(
             if ui.checkbox(&mut session.show_tx, "显示发送").changed() {
                 display_dirty = true;
             }
-            ui.checkbox(&mut session.auto_scroll, "自动滚动");
-            if ui.button("清空").small().clicked() {
+            ui.checkbox(&mut session.auto_scroll, "自动滚动")
+                .tooltip("自动滚屏；关闭则固定在当前位置（Alt+W 切换）");
+            ui.vertical_separator();
+            if ui.button("清空").small().tooltip("清空当前日志").clicked() {
                 session.clear_log();
             }
             let selected_count = session.selected_log_count();
             if ui
-                .button("复制选中")
+                .button("复制")
                 .small()
                 .disabled(selected_count == 0)
-                .tooltip("复制框选的日志行（鼠标悬停在日志区时也可按 Ctrl+C）")
+                .tooltip("复制框选的日志行（鼠标悬停在日志区时 Ctrl+A 全选、Ctrl+C 复制）")
                 .clicked()
             {
                 let text = session.copy_selected_text();
@@ -736,7 +1174,12 @@ fn receive_toolbar_ui(
                     session.toast = Some(format!("已复制 {selected_count} 行"));
                 }
             }
-            if ui.button("保存日志").small().clicked() {
+            if ui
+                .button("保存")
+                .small()
+                .tooltip("保存当前日志到文件")
+                .clicked()
+            {
                 *pending_save = Some(session.id);
                 ui.show_file_dialog(
                     "save_log",
@@ -746,36 +1189,14 @@ fn receive_toolbar_ui(
                 );
             }
             if ui
-                .button("一键上传")
+                .button("上传")
                 .small()
                 .tooltip("上传当前日志：配置了上传接口则 POST 到该接口，否则生成局域网链接（在“设置”中配置接口）")
                 .clicked()
             {
                 upload_log(ui, session, share, upload_url);
             }
-            ui.text("可视化").text_sm().muted();
-            let viz_opts = [
-                (VizMode::Off, "关闭"),
-                (VizMode::Curve, "曲线绘图器"),
-                (VizMode::Values, "数值显示"),
-                (VizMode::Spectrum, "频谱图"),
-                (VizMode::Image, "图像调试"),
-            ];
-            if ui
-                .select(&mut session.viz, &viz_opts)
-                .w(126)
-                .tooltip("数据可视化：曲线绘图器 / 数值显示 / 频谱图 / 图像调试")
-                .changed()
-                && session.viz != previous_viz
-            {
-                match session.viz {
-                    VizMode::Curve | VizMode::Values | VizMode::Spectrum => {
-                        session.apply_wave_rule();
-                    }
-                    VizMode::Image => session.clear_image(),
-                    VizMode::Off => {}
-                }
-            }
+            ui.vertical_separator();
             let protocol_opts = [
                 (Protocol::Raw, "原始数据"),
                 (Protocol::ModbusRtu, "Modbus RTU"),
@@ -783,7 +1204,7 @@ fn receive_toolbar_ui(
             ];
             if ui
                 .select(&mut session.protocol, &protocol_opts)
-                .w(150)
+                .w(140)
                 .tooltip("接收数据解析协议")
                 .changed()
                 && session.protocol != previous_protocol
@@ -915,10 +1336,6 @@ fn upload_log(
     let endpoint = upload_url.trim().to_string();
     if !endpoint.is_empty() {
         *upload_url = endpoint.clone();
-        let _ = Config {
-            upload_url: endpoint.clone(),
-        }
-        .save();
         match crate::upload::post_file(
             &endpoint,
             "serial_log.txt",
@@ -1002,6 +1419,7 @@ fn log_ui(ui: &mut Ui<'_>, session: &mut Session) {
 
     let rows = &session.rows;
     let auto_scroll = session.auto_scroll;
+    let selected_bg = selection_background(&theme);
     let mut list = ui
         .list(rows.len())
         .estimated_row_height(22.0)
@@ -1011,11 +1429,14 @@ fn log_ui(ui: &mut Ui<'_>, session: &mut Session) {
     if auto_scroll {
         list = list.stick_to_end();
     }
-    list.row_key(|row| rows[row].id).show(|ui, row| {
+    let list_response = list.row_key(|row| rows[row].id).show(|ui, row| {
         let entry = &rows[row];
         let selected = selection_range.is_some_and(|(lo, hi)| entry.id >= lo && entry.id <= hi);
         let color = if entry.highlight {
             theme.warning
+        } else if matches!(entry.kind, EntryKind::Rx | EntryKind::Tx) && looks_like_json(&entry.text)
+        {
+            theme.success
         } else {
             match entry.kind {
                 EntryKind::Rx => theme.foreground,
@@ -1027,9 +1448,23 @@ fn log_ui(ui: &mut Ui<'_>, session: &mut Session) {
         let (_, response) = ui
             .row()
             .w_fill()
+            .gap(8.0)
+            .items_start()
             .px(6.0)
-            .when(selected, |row| row.bg(theme.selection).rounded_sm())
+            .when(selected, |row| {
+                row.bg(selected_bg).border(1, theme.accent).rounded_sm()
+            })
             .children_with_response(|ui| {
+                let number_color = if selected {
+                    theme.accent
+                } else {
+                    theme.muted_foreground
+                };
+                ui.text(format!("{}", row + 1))
+                    .mono()
+                    .text_sm()
+                    .text_color(number_color)
+                    .w(28.0);
                 ui.text(&entry.text)
                     .mono()
                     .text_sm()
@@ -1044,7 +1479,12 @@ fn log_ui(ui: &mut Ui<'_>, session: &mut Session) {
         }
     });
 
-    session.log_hovered = hovered_row.is_some();
+    // 鼠标只要在日志内容区域（含行下方空白区域）就允许 Ctrl+A / Ctrl+C
+    let pointer_inside_list = ui
+        .input()
+        .pointer
+        .is_some_and(|(x, y)| list_response.rect().contains(x, y));
+    session.log_hovered = hovered_row.is_some() || pointer_inside_list;
     if let Some(id) = pressed_row {
         if shift && anchor_before.is_some() {
             session.log_sel_end = Some(id);
@@ -1062,6 +1502,16 @@ fn log_ui(ui: &mut Ui<'_>, session: &mut Session) {
             session.log_selecting = false;
         }
     }
+}
+
+/// 判断日志内容是否像 JSON（去掉前缀后以 { 或 [ 开头且含双引号），用于高亮成绿色。
+fn looks_like_json(text: &str) -> bool {
+    let body = text
+        .split_once("  ")
+        .map(|(_, rest)| rest)
+        .unwrap_or(text)
+        .trim_start();
+    (body.starts_with('{') || body.starts_with('[')) && body.contains('"')
 }
 
 fn curve_ui(ui: &mut Ui<'_>, session: &mut Session) {
@@ -1134,7 +1584,7 @@ fn curve_ui(ui: &mut Ui<'_>, session: &mut Session) {
 
     let wave = &session.wave;
 
-    ui.canvas(Sizing::FILL, 140.0).paint(|p| {
+    ui.canvas(Sizing::FILL, Sizing::FILL).paint(|p| {
         let (w, h) = p.size();
         let theme = *p.theme();
         p.rect(Rect::new(0.0, 0.0, w, h), theme.surface);
@@ -1212,7 +1662,7 @@ fn values_ui(ui: &mut Ui<'_>, session: &mut Session) {
     if cards.is_empty() {
         ui.column()
             .w_fill()
-            .h(72.0)
+            .h_fill()
             .center()
             .bordered()
             .rounded_md()
@@ -1287,7 +1737,7 @@ fn spectrum_ui(ui: &mut Ui<'_>, session: &mut Session) {
             }
         });
 
-    ui.canvas(Sizing::FILL, 140.0).paint(|p| {
+    ui.canvas(Sizing::FILL, Sizing::FILL).paint(|p| {
         let (w, h) = p.size();
         let theme = *p.theme();
         p.rect(Rect::new(0.0, 0.0, w, h), theme.surface);
@@ -1387,7 +1837,7 @@ fn image_ui(ui: &mut Ui<'_>, session: &mut Session) {
     let frame = &session.image_frame;
     let image = session.image.clone();
     let frame_size = image.frame_size();
-    ui.canvas(Sizing::FILL, 180.0).paint(|p| {
+    ui.canvas(Sizing::FILL, Sizing::FILL).paint(|p| {
         let (w, h) = p.size();
         let theme = *p.theme();
         p.rect(Rect::new(0.0, 0.0, w, h), theme.surface);
@@ -1441,148 +1891,223 @@ fn image_ui(ui: &mut Ui<'_>, session: &mut Session) {
     });
 }
 
-fn send_ui(ui: &mut Ui<'_>, session: &mut Session, history: &mut SendHistory) {
+fn send_ui(
+    ui: &mut Ui<'_>,
+    session: &mut Session,
+    history: &mut SendHistory,
+    commands: &[(String, String)],
+) {
     let open = session.is_open();
     let theme = ui.theme();
-    ui.row()
+    ui.column()
         .w_fill()
-        .gap(8.0)
-        .items_center()
+        .bg_surface()
+        .bordered()
+        .rounded_md()
+        .p(6.0)
+        .gap(6.0)
         .children(|ui| {
-            let submitted = ui
-                .text_input(&mut session.send_text)
-                .placeholder("输入发送内容，Enter 发送")
-                .mono()
+            // 快捷命令 + 文本工具合并成一行
+            ui.row()
                 .w_fill()
-                .submitted();
-            let clicked = ui.button("发送").primary().disabled(!open).clicked();
-            if (clicked || submitted) && session.send_current() {
-                let text = session.send_text.clone();
-                history.record(&text);
-                session.history_index = 0;
-            }
-        });
-    ui.row()
-        .w_fill()
-        .gap(8.0)
-        .items_center()
-        .flex_wrap()
-        .children(|ui| {
-            ui.checkbox(&mut session.send_hex, "HEX 发送");
-            let endings = [
-                (LineEnding::None, "无行尾"),
-                (LineEnding::CrLf, "\\r\\n"),
-                (LineEnding::Lf, "\\n"),
-                (LineEnding::Cr, "\\r"),
-            ];
-            ui.select(&mut session.line_ending, &endings)
-                .w(100)
-                .tooltip("发送时追加的行尾");
-
-            let entries = history.entries();
-            let mut options: Vec<(usize, String)> = Vec::with_capacity(entries.len() + 1);
-            options.push((0, "历史记录".to_string()));
-            for (index, item) in entries.iter().enumerate() {
-                let mut label = item.replace(['\r', '\n'], " ");
-                if label.chars().count() > 48 {
-                    label = label.chars().take(45).collect::<String>() + "…";
-                }
-                options.push((index + 1, label));
-            }
-            let mut selected = session.history_index.min(options.len() - 1);
-            if ui
-                .select(&mut selected, &options)
-                .w(180)
-                .tooltip("所有会话共享，已保存到本地")
-                .changed()
-            {
-                if selected > 0 {
-                    if let Some(text) = entries.get(selected - 1) {
-                        session.send_text = text.clone();
+                .gap(6.0)
+                .items_center()
+                .flex_wrap()
+                .children(|ui| {
+                    ui.text("快捷").text_sm().muted();
+                    for (name, payload) in commands {
+                        if ui
+                            .button(name.as_str())
+                            .small()
+                            .tooltip(payload.as_str())
+                            .clicked()
+                        {
+                            session.send_text = payload.clone();
+                            if session.send_current() {
+                                let text = session.send_text.clone();
+                                history.record(&text);
+                                session.history_index = 0;
+                            }
+                        }
                     }
-                }
-                session.history_index = selected;
-            }
-
-            ui.vertical_separator();
-            // 循环发送：独立功能，单行时重复当前内容，多行批量时逐条轮发
-            if ui
-                .checkbox(&mut session.loop_send, "循环发送")
-                .tooltip(if session.batch_mode {
-                    "按设定间隔在批量文本的各行之间循环发送"
-                } else {
-                    "按设定间隔重复发送上方单行内容"
-                })
-                .changed()
-            {
-                session.reset_auto_timer();
-                session.batch_index = 0;
-            }
-            if ui
-                .number_input(&mut session.auto_interval_ms, 10..=600_000)
-                .step(10)
-                .w(86)
-                .tooltip("循环发送间隔（毫秒）")
-                .changed()
-            {
-                session.reset_auto_timer();
-            }
-            ui.text("ms").text_sm().muted();
-
-            ui.vertical_separator();
-            // 多行批量：独立功能，控制批量文本框与一次性批量发送
-            if ui.checkbox(&mut session.batch_mode, "多行批量").changed() {
-                session.reset_auto_timer();
-                session.batch_index = 0;
-            }
-
-            if let Some(err) = &session.send_error {
-                ui.text(err).text_sm().text_color(theme.danger);
-            }
-        });
-    if session.batch_mode {
-        ui.column().w_fill().gap(6.0).children(|ui| {
-            ui.textarea(&mut session.batch_text)
-                .mono()
-                .h(76.0)
+                    if ui
+                        .button("编辑")
+                        .small()
+                        .tooltip("编辑快捷命令列表")
+                        .clicked()
+                    {
+                        ui.open_dialog("commands");
+                    }
+                    ui.vertical_separator();
+                    ui.text("工具").text_sm().muted();
+                    if ui.button("HEX↔文本").small().tooltip("Alt+E：十六进制与文本互转").clicked() {
+                        session.toggle_hex_text();
+                    }
+                    if ui
+                        .button("时间戳")
+                        .small()
+                        .tooltip("Alt+D：Unix 时间戳↔本地时间")
+                        .clicked()
+                    {
+                        session.toggle_timestamp();
+                    }
+                    if ui
+                        .button("JSON")
+                        .small()
+                        .tooltip("F2：格式化发送框中的 JSON")
+                        .clicked()
+                    {
+                        session.format_json();
+                    }
+                    if ui
+                        .button("合并行")
+                        .small()
+                        .tooltip("F3：把发送框内容合并为一行")
+                        .clicked()
+                    {
+                        session.merge_lines();
+                    }
+                });
+            ui.row()
                 .w_fill()
-                .placeholder("每行一条命令，空行忽略；HEX 模式下每行按十六进制解析");
-            let line_count = session.batch_lines().len();
+                .gap(8.0)
+                .items_center()
+                .children(|ui| {
+                    let submitted = ui
+                        .text_input(&mut session.send_text)
+                        .placeholder("输入发送内容，Enter 发送")
+                        .mono()
+                        .w_fill()
+                        .submitted();
+                    let clicked = ui.button("发送").primary().disabled(!open).clicked();
+                    if (clicked || submitted) && session.send_current() {
+                        let text = session.send_text.clone();
+                        history.record(&text);
+                        session.history_index = 0;
+                    }
+                });
             ui.row()
                 .w_fill()
                 .gap(8.0)
                 .items_center()
                 .flex_wrap()
                 .children(|ui| {
+                    ui.checkbox(&mut session.send_hex, "HEX 发送");
+                    let endings = [
+                        (LineEnding::None, "无行尾"),
+                        (LineEnding::CrLf, "\\r\\n"),
+                        (LineEnding::Lf, "\\n"),
+                        (LineEnding::Cr, "\\r"),
+                    ];
+                    ui.select(&mut session.line_ending, &endings)
+                        .w(100)
+                        .tooltip("发送时追加的行尾");
+
+                    let entries = history.entries();
+                    let mut options: Vec<(usize, String)> = Vec::with_capacity(entries.len() + 1);
+                    options.push((0, "历史记录".to_string()));
+                    for (index, item) in entries.iter().enumerate() {
+                        let mut label = item.replace(['\r', '\n'], " ");
+                        if label.chars().count() > 48 {
+                            label = label.chars().take(45).collect::<String>() + "…";
+                        }
+                        options.push((index + 1, label));
+                    }
+                    let mut selected = session.history_index.min(options.len() - 1);
                     if ui
-                        .button("批量发送")
-                        .primary()
-                        .disabled(!open || line_count == 0)
-                        .clicked()
+                        .select(&mut selected, &options)
+                        .w(160)
+                        .tooltip("所有会话共享，已保存到本地")
+                        .changed()
                     {
-                        match session.send_batch() {
-                            Ok(count) => {
-                                for line in session.batch_lines() {
-                                    history.record(&line);
-                                }
-                                session.history_index = 0;
-                                session.toast = Some(format!("已批量发送 {count} 条"));
-                            }
-                            Err(e) => {
-                                session.last_error = Some(e.clone());
-                                session.send_error = Some(e.clone());
-                                session.toast = Some(e);
+                        if selected > 0 {
+                            if let Some(text) = entries.get(selected - 1) {
+                                session.send_text = text.clone();
                             }
                         }
+                        session.history_index = selected;
                     }
-                    ui.text(format!(
-                        "共 {line_count} 条；点“批量发送”一次发完；开启“循环发送”后按间隔逐条轮发"
-                    ))
-                    .text_sm()
-                    .muted();
+
+                    ui.vertical_separator();
+                    // 循环发送：独立功能，单行时重复当前内容，多行批量时逐条轮发
+                    if ui
+                        .checkbox(&mut session.loop_send, "循环发送")
+                        .tooltip(if session.batch_mode {
+                            "按设定间隔在批量文本的各行之间循环发送"
+                        } else {
+                            "按设定间隔重复发送上方单行内容"
+                        })
+                        .changed()
+                    {
+                        session.reset_auto_timer();
+                        session.batch_index = 0;
+                    }
+                    if ui
+                        .number_input(&mut session.auto_interval_ms, 10..=600_000)
+                        .step(10)
+                        .w(78)
+                        .tooltip("循环发送间隔（毫秒）")
+                        .changed()
+                    {
+                        session.reset_auto_timer();
+                    }
+                    ui.text("ms").text_sm().muted();
+
+                    ui.vertical_separator();
+                    // 多行批量：独立功能，控制批量文本框与一次性批量发送
+                    if ui.checkbox(&mut session.batch_mode, "多行批量").changed() {
+                        session.reset_auto_timer();
+                        session.batch_index = 0;
+                    }
+
+                    if let Some(err) = &session.send_error {
+                        ui.text(err).text_sm().text_color(theme.danger);
+                    }
                 });
+            if session.batch_mode {
+                ui.column().w_fill().gap(6.0).children(|ui| {
+                    ui.textarea(&mut session.batch_text)
+                        .mono()
+                        .h(76.0)
+                        .w_fill()
+                        .placeholder("每行一条命令，空行忽略；HEX 模式下每行按十六进制解析");
+                    let line_count = session.batch_lines().len();
+                    ui.row()
+                        .w_fill()
+                        .gap(8.0)
+                        .items_center()
+                        .flex_wrap()
+                        .children(|ui| {
+                            if ui
+                                .button("批量发送")
+                                .primary()
+                                .disabled(!open || line_count == 0)
+                                .clicked()
+                            {
+                                match session.send_batch() {
+                                    Ok(count) => {
+                                        for line in session.batch_lines() {
+                                            history.record(&line);
+                                        }
+                                        session.history_index = 0;
+                                        session.toast = Some(format!("已批量发送 {count} 条"));
+                                    }
+                                    Err(e) => {
+                                        session.last_error = Some(e.clone());
+                                        session.send_error = Some(e.clone());
+                                        session.toast = Some(e);
+                                    }
+                                }
+                            }
+                            ui.text(format!(
+                                "共 {line_count} 条；点“批量发送”一次发完；开启“循环发送”后按间隔逐条轮发"
+                            ))
+                            .text_sm()
+                            .muted();
+                        });
+                });
+            }
         });
-    }
 }
 
 fn modbus_ui(ui: &mut Ui<'_>, session: &mut Session) {
@@ -1643,37 +2168,6 @@ fn modbus_ui(ui: &mut Ui<'_>, session: &mut Session) {
             }
             if let Some(err) = &session.modbus_build.error {
                 ui.text(err).text_sm().text_color(theme.danger);
-            }
-        });
-}
-
-fn status_ui(ui: &mut Ui<'_>, session: &mut Session) {
-    let theme = ui.theme();
-    let (status_text, status_color) = match &session.status {
-        Status::Closed => ("未连接".to_string(), theme.muted_foreground),
-        Status::Open(desc) => (format!("已连接: {desc}"), theme.success),
-        Status::Error(message) => (format!("错误: {message}"), theme.danger),
-    };
-    ui.row()
-        .w_fill()
-        .gap(12.0)
-        .items_center()
-        .flex_wrap()
-        .children(|ui| {
-            ui.text(status_text).text_sm().text_color(status_color);
-            ui.text(format!("RX {} B", session.rx_bytes))
-                .text_sm()
-                .mono()
-                .muted();
-            ui.text(format!("TX {} B", session.tx_bytes))
-                .text_sm()
-                .mono()
-                .muted();
-            if let Some(desc) = &session.last_modbus {
-                ui.text(format!("最近解析: {desc}"))
-                    .text_sm()
-                    .muted()
-                    .truncate();
             }
         });
 }

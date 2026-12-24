@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
-use chrono::Local;
+use chrono::{Local, TimeZone};
 use encoding_rs::GBK;
 use regex::Regex;
 
@@ -503,6 +503,93 @@ impl Session {
         self.next_auto = None;
     }
 
+    /// HEX ↔ 文本 互转（作用于发送框，Alt+E）。
+    pub fn toggle_hex_text(&mut self) {
+        if self.send_hex {
+            match parse_hex(&self.send_text) {
+                Ok(bytes) => {
+                    self.send_text = decode_text(&bytes, EncodingKind::Utf8);
+                    self.send_hex = false;
+                    self.send_error = None;
+                }
+                Err(e) => self.toast = Some(format!("HEX 解析失败: {e}")),
+            }
+        } else {
+            let bytes = encode_text(&self.send_text, self.encoding);
+            self.send_text = format_hex_inline(&bytes);
+            self.send_hex = true;
+        }
+    }
+
+    /// Unix 时间戳 ↔ 本地时间 互转（作用于发送框，Alt+D）。
+    pub fn toggle_timestamp(&mut self) {
+        let text = self.send_text.clone();
+        if let Ok(re) = Regex::new(r"\b(\d{10}|\d{13})\b") {
+            let replaced = re
+                .replace_all(&text, |caps: &regex::Captures| {
+                    let raw = &caps[1];
+                    let parsed = raw.parse::<i64>().unwrap_or(0);
+                    let seconds = if raw.len() == 13 { parsed / 1000 } else { parsed };
+                    match Local.timestamp_opt(seconds, 0).single() {
+                        Some(dt) => dt.format("%Y-%m-%d %H:%M:%S").to_string(),
+                        None => raw.to_string(),
+                    }
+                })
+                .into_owned();
+            if replaced != text {
+                self.send_text = replaced;
+                self.toast = Some("时间戳已转换为本地时间".to_string());
+                return;
+            }
+        }
+        if let Ok(re) = Regex::new(r"(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2})") {
+            let replaced = re
+                .replace_all(&text, |caps: &regex::Captures| {
+                    let raw = &caps[1];
+                    let normalized = raw.replace('T', " ");
+                    match chrono::NaiveDateTime::parse_from_str(&normalized, "%Y-%m-%d %H:%M:%S") {
+                        Ok(dt) => Local
+                            .from_local_datetime(&dt)
+                            .earliest()
+                            .map(|local| local.timestamp().to_string())
+                            .unwrap_or_else(|| raw.to_string()),
+                        Err(_) => raw.to_string(),
+                    }
+                })
+                .into_owned();
+            if replaced != text {
+                self.send_text = replaced;
+                self.toast = Some("时间已转换为 Unix 时间戳".to_string());
+                return;
+            }
+        }
+        self.toast = Some("未找到可转换的时间戳或日期时间".to_string());
+    }
+
+    /// 格式化发送框中的 JSON（F2）。
+    pub fn format_json(&mut self) {
+        match serde_json::from_str::<serde_json::Value>(&self.send_text) {
+            Ok(value) => match serde_json::to_string_pretty(&value) {
+                Ok(pretty) => {
+                    self.send_text = pretty;
+                    self.toast = Some("JSON 已格式化".to_string());
+                }
+                Err(e) => self.toast = Some(format!("JSON 格式化失败: {e}")),
+            },
+            Err(e) => self.toast = Some(format!("JSON 解析失败: {e}")),
+        }
+    }
+
+    /// 把发送框内容合并为一行（F3）。
+    pub fn merge_lines(&mut self) {
+        self.send_text = self
+            .send_text
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        self.toast = Some("已合并为一行".to_string());
+    }
+
     /// 排空后台线程事件并写入日志/状态。
     pub fn pump(&mut self) {
         let mut events = Vec::new();
@@ -988,6 +1075,15 @@ impl Session {
         self.log_sel_anchor = None;
         self.log_sel_end = None;
         self.log_selecting = false;
+    }
+
+    /// 全选当前日志行（Ctrl+A）。
+    pub fn select_all_log(&mut self) {
+        if let (Some(first), Some(last)) = (self.rows.front(), self.rows.back()) {
+            self.log_sel_anchor = Some(first.id);
+            self.log_sel_end = Some(last.id);
+            self.log_selecting = false;
+        }
     }
 
     pub fn save_log(&self, path: &Path) -> Result<usize, String> {
@@ -1590,6 +1686,31 @@ mod tests {
     }
 
     #[test]
+    fn send_text_tools_convert() {
+        let mut session = Session::new(1, "测试".to_string());
+        session.send_text = "41 42".to_string();
+        session.send_hex = true;
+        session.toggle_hex_text();
+        assert!(!session.send_hex);
+        assert_eq!(session.send_text, "AB");
+        session.toggle_hex_text();
+        assert!(session.send_hex);
+        assert_eq!(session.send_text, "41 42");
+
+        session.send_text = "{\"a\":1}".to_string();
+        session.format_json();
+        assert!(session.send_text.contains('\n'));
+        session.merge_lines();
+        assert_eq!(session.send_text, "{ \"a\": 1 }");
+
+        session.send_text = "ts=1700000000".to_string();
+        session.toggle_timestamp();
+        assert!(session.send_text.contains("2023-11-1"));
+        session.toggle_timestamp();
+        assert!(session.send_text.contains("1700000000"));
+    }
+
+    #[test]
     fn log_selection_range_and_copy() {
         let mut session = Session::new(1, "测试".to_string());
         session.push_entry(EntryKind::Rx, b"one".to_vec(), None);
@@ -1607,6 +1728,8 @@ mod tests {
         assert!(text.contains("three"));
         session.clear_log_selection();
         assert_eq!(session.selected_log_count(), 0);
+        session.select_all_log();
+        assert_eq!(session.selected_log_count(), 3);
     }
 
     #[test]

@@ -20,6 +20,10 @@ fn config_path() -> PathBuf {
     data_dir().join("config.txt")
 }
 
+fn commands_path() -> PathBuf {
+    data_dir().join("commands.txt")
+}
+
 /// 跨会话、跨启动共享的发送历史。
 pub struct SendHistory {
     entries: Vec<String>,
@@ -75,10 +79,21 @@ impl SendHistory {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Config {
     /// HTTP 上传接口地址；为空时一键上传使用局域网链接。
     pub upload_url: String,
+    /// 外观：dark / light / system。
+    pub appearance: String,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            upload_url: String::new(),
+            appearance: "dark".to_string(),
+        }
+    }
 }
 
 impl Config {
@@ -88,6 +103,11 @@ impl Config {
             for line in text.lines() {
                 if let Some(value) = line.strip_prefix("upload_url=") {
                     config.upload_url = value.trim().to_string();
+                } else if let Some(value) = line.strip_prefix("appearance=") {
+                    let value = value.trim();
+                    if matches!(value, "dark" | "light" | "system") {
+                        config.appearance = value.to_string();
+                    }
                 }
             }
         }
@@ -99,9 +119,60 @@ impl Config {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
-        fs::write(path, format!("upload_url={}\n", self.upload_url.trim()))
-            .map_err(|e| e.to_string())
+        fs::write(
+            path,
+            format!(
+                "upload_url={}\nappearance={}\n",
+                self.upload_url.trim(),
+                self.appearance
+            ),
+        )
+        .map_err(|e| e.to_string())
     }
+}
+
+/// 快捷命令默认列表（首次使用且无 commands.txt 时）。
+pub fn default_commands() -> Vec<(String, String)> {
+    vec![
+        ("AT".to_string(), "AT".to_string()),
+        ("设备类型".to_string(), "AT+GETDEVTYPE:".to_string()),
+        ("序列号".to_string(), "AT+GETSN:".to_string()),
+        ("版本".to_string(), "AT+GMR".to_string()),
+    ]
+}
+
+pub fn load_commands() -> Vec<(String, String)> {
+    match fs::read_to_string(commands_path()) {
+        Ok(text) => text
+            .lines()
+            .filter_map(|line| {
+                let (name, payload) = line.split_once('\t')?;
+                let name = unescape_entry(name);
+                let payload = unescape_entry(payload);
+                if name.is_empty() && payload.is_empty() {
+                    None
+                } else {
+                    Some((name, payload))
+                }
+            })
+            .collect(),
+        Err(_) => default_commands(),
+    }
+}
+
+pub fn save_commands(commands: &[(String, String)]) -> Result<(), String> {
+    let path = commands_path();
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let mut out = String::new();
+    for (name, payload) in commands {
+        out.push_str(&escape_entry(name.trim()));
+        out.push('\t');
+        out.push_str(&escape_entry(payload));
+        out.push('\n');
+    }
+    fs::write(path, out.as_bytes()).map_err(|e| e.to_string())
 }
 
 fn escape_entry(text: &str) -> String {
@@ -111,6 +182,7 @@ fn escape_entry(text: &str) -> String {
             '\\' => out.push_str("\\\\"),
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
             other => out.push(other),
         }
     }
@@ -128,6 +200,7 @@ fn unescape_entry(text: &str) -> String {
         match chars.next() {
             Some('n') => out.push('\n'),
             Some('r') => out.push('\r'),
+            Some('t') => out.push('\t'),
             Some('\\') => out.push('\\'),
             Some(other) => {
                 out.push('\\');
@@ -145,7 +218,7 @@ mod tests {
 
     #[test]
     fn history_escaping_round_trips() {
-        for text in ["AT+GETSN:", "a\\b", "line1\nline2", "中文 命令"] {
+        for text in ["AT+GETSN:", "a\\b", "line1\nline2", "tab\there", "中文 命令"] {
             assert_eq!(unescape_entry(&escape_entry(text)), text);
         }
     }
