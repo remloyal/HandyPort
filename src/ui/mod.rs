@@ -1,0 +1,15 @@
+use cpui::{Color, Theme};
+
+pub mod connection;
+pub mod log;
+pub mod send;
+pub mod viz;
+
+/// 列表选中行背景：在明暗主题下都带明显的强调色。
+pub(crate) fn selection_background(theme: &Theme) -> Color {
+    if theme.is_dark() {
+        theme.background.mix(theme.accent, 0.45)
+    } else {
+        theme.background.mix(theme.accent, 0.32)
+    }
+}

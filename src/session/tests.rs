@@ -1,0 +1,471 @@
+    use super::*;
+    use chrono::Utc;
+    use encoding_rs::GBK;
+
+    #[test]
+    fn hex_parsing_tolerates_separators_and_prefix() {
+        assert_eq!(parse_hex("48 65 6c 6C 6F").unwrap(), b"Hello");
+        assert_eq!(parse_hex("0x01,0x02;ff").unwrap(), vec![1, 2, 0xFF]);
+        assert_eq!(parse_hex("48656C6C6F").unwrap(), b"Hello");
+        assert!(parse_hex("4G").unwrap_err().contains("不是十六进制"));
+        assert!(parse_hex("486").unwrap_err().contains("奇数"));
+    }
+
+    #[test]
+    fn hex_formatting_splits_lines() {
+        let bytes: Vec<u8> = (0..18).collect();
+        let text = format_hex(&bytes);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].split(' ').count(), 16);
+        assert_eq!(lines[1], "10 11");
+        assert_eq!(format_hex_inline(&[1, 2, 255]), "01 02 FF");
+    }
+
+    #[test]
+    fn decoding_normalizes_and_masks_controls() {
+        assert_eq!(decode_text(b"a\r\nb\x01c\r", EncodingKind::Utf8), "a\nb·c");
+        let gbk = GBK.encode("中文").0.into_owned();
+        assert_eq!(decode_text(&gbk, EncodingKind::Gbk), "中文");
+    }
+
+    #[test]
+    fn session_log_trim_and_rows() {
+        let mut session = Session::new(1, "测试".to_string());
+        for i in 0..MAX_ENTRIES + 10 {
+            session.push_entry(EntryKind::Rx, vec![i as u8], None);
+        }
+        assert_eq!(session.entries.len(), MAX_ENTRIES);
+        assert_eq!(session.rows.len(), MAX_ENTRIES);
+        session.push_entry(EntryKind::Tx, vec![1], None);
+        session.show_tx = false;
+        session.rebuild_rows();
+        assert_eq!(session.rows.len(), session.entries.len() - 1);
+    }
+
+    #[test]
+    fn trims_hid_padding_rules() {
+        assert_eq!(trim_hid_padding(b"abc\0\0tail"), b"abc");
+        assert_eq!(trim_hid_padding(b"abc\xff\xff"), b"abc");
+        assert_eq!(trim_hid_padding(b"\0\x0a"), b"");
+        assert_eq!(trim_hid_padding(b"abc"), b"abc");
+    }
+
+    #[test]
+    fn hid_rx_annotates_report_id_and_trims_ascii_padding() {
+        let mut session = Session::new(1, "测试".to_string());
+        session.kind = Kind::Hid;
+        session.hid_info = Some(HidReportInfo {
+            numbered: true,
+            ..Default::default()
+        });
+        session.push_entry(EntryKind::Rx, b"OK\0\0".to_vec(), Some(1));
+        let row = session.rows.back().unwrap();
+        assert!(row.text.contains("RX(1)  OK"));
+        assert!(!row.text.contains('·'));
+
+        // HEX 显示保留原始字节（报告 ID 已剥离）
+        session.display_mode = DisplayMode::Hex;
+        session.rebuild_rows();
+        assert!(session.rows.back().unwrap().text.contains("RX(1)  4F 4B 00 00"));
+
+        // HEX + ASCII 同屏
+        session.display_mode = DisplayMode::Both;
+        session.rebuild_rows();
+        let text = &session.rows.back().unwrap().text;
+        assert!(text.contains("0000  4F 4B"));
+        assert!(text.contains("|OK|"));
+
+        // 关闭裁剪后 ASCII 把 0x00 映射为 ·
+        session.display_mode = DisplayMode::Ascii;
+        session.hid.trim_padding = false;
+        session.rebuild_rows();
+        assert!(session.rows.back().unwrap().text.contains("RX(1)  OK··"));
+    }
+
+    #[test]
+    fn delta_and_keyword_highlight() {
+        assert!(format_hex_ascii(b"Hello").starts_with("0000  48 65 6C 6C 6F"));
+        assert!(format_hex_ascii(b"Hello").ends_with("|Hello|"));
+        assert!(format_hex_ascii(&[b'A'; 17]).contains("\n0010  41"));
+
+        let mut session = Session::new(1, "测试".to_string());
+        session.show_delta = true;
+        session.log_keywords = "volt, warn".to_string();
+        session.push_entry(EntryKind::Rx, b"voltage 3.3".to_vec(), None);
+        assert!(session.rows[0].highlight);
+        session.push_entry(EntryKind::Rx, b"current 0.5".to_vec(), None);
+        // 第二条才有与上一条的时间差
+        assert!(session.rows.back().unwrap().text.contains("ms]"));
+        assert!(!session.rows.back().unwrap().highlight);
+    }
+
+    #[test]
+    fn payload_uses_hex_and_line_ending() {
+        let mut session = Session::new(1, "测试".to_string());
+        session.send_text = "41 42".to_string();
+        session.send_hex = true;
+        session.line_ending = LineEnding::CrLf;
+        assert_eq!(session.build_payload().unwrap(), b"AB\r\n");
+        session.send_text = "AT".to_string();
+        session.send_hex = false;
+        session.line_ending = LineEnding::Lf;
+        assert_eq!(session.build_payload().unwrap(), b"AT\n");
+        session.send_text = "zz".to_string();
+        session.send_hex = true;
+        assert!(session.build_payload().is_err());
+    }
+
+    #[test]
+    fn wave_rules_extract_and_backfill_from_log() {
+        let mut session = Session::new(1, "测试".to_string());
+        session.viz = VizMode::Curve;
+        session.push_entry(EntryKind::Rx, b"V=3.30V temp 25.5\r\n".to_vec(), None);
+        session.apply_wave_rule(); // 默认：所有数值
+        let values: Vec<f32> = session.wave.samples().iter().copied().collect();
+        assert_eq!(values.len(), 2);
+        assert!((values[0] - 3.3).abs() < 1e-6);
+        assert!((values[1] - 25.5).abs() < 1e-6);
+
+        session.set_wave_preset(1); // 电压 V 后缀
+        assert_eq!(session.wave.len(), 1);
+        assert!((session.wave.last().unwrap() - 3.3).abs() < 1e-6);
+
+        let mut session = Session::new(1, "测试".to_string());
+        session.viz = VizMode::Curve;
+        session.push_entry(
+            EntryKind::Rx,
+            "电压: 3.7\r\nVoltage=5.0V".as_bytes().to_vec(),
+            None,
+        );
+        session.set_wave_preset(2); // 电压关键字
+        assert_eq!(session.wave.len(), 2);
+
+        session.wave_preset = 3;
+        session.wave_pattern = "(".to_string();
+        session.apply_wave_rule();
+        assert!(session.wave_rule_error.is_some());
+        assert_eq!(session.wave.len(), 0);
+    }
+
+    #[test]
+    fn custom_separator_escapes_and_keywords() {
+        assert_eq!(decode_separator("\\r\\n", EncodingKind::Utf8), b"\r\n");
+        assert_eq!(
+            decode_separator("\\x00\\x0A", EncodingKind::Utf8),
+            vec![0x00, 0x0A]
+        );
+        assert_eq!(decode_separator("，", EncodingKind::Utf8), "，".as_bytes());
+        assert_eq!(
+            parse_keywords("电压, 电流；temp"),
+            vec!["电压", "电流", "temp"]
+        );
+    }
+
+    #[test]
+    fn custom_protocol_splits_frames_parses_fields_and_waveform() {
+        let mut session = Session::new(1, "测试".to_string());
+        session.protocol = Protocol::Custom;
+        session.viz = VizMode::Curve;
+        session.custom.rules = vec![
+            CustomRule {
+                name: "电压".to_string(),
+                pattern: r"电压\s*[:：=]\s*(-?\d+(?:\.\d+)?)".to_string(),
+            },
+            CustomRule {
+                name: "电流".to_string(),
+                pattern: r"电流\s*[:：=]\s*(-?\d+(?:\.\d+)?)".to_string(),
+            },
+        ];
+        session.custom.plot_field = "电压".to_string();
+        session.apply_custom_rules();
+
+        // 跨两次接收才构成完整帧
+        session.on_rx("电压: 3.3V 电".as_bytes().to_vec(), None);
+        assert_eq!(session.rows.len(), 0);
+        session.on_rx(
+            "流: 0.5A\n电压: 3.4V 电流: 0.6A\n".as_bytes().to_vec(),
+            None,
+        );
+        assert_eq!(session.rows.len(), 4); // 两帧 RX + 两条解析 Note
+        assert!(session.rows[0].text.contains("电压: 3.3V"));
+        assert!(session.rows[1].text.contains("电压=3.3"));
+        assert!(session.rows[1].text.contains("电流=0.5"));
+        assert_eq!(session.custom_last_fields.len(), 2);
+        assert!(session
+            .custom_last_fields
+            .iter()
+            .any(|(name, value)| name == "电压" && value == "3.4"));
+        assert_eq!(session.wave.len(), 2);
+        assert!((session.wave.last().unwrap() - 3.4).abs() < 1e-6);
+
+        // 关键字过滤 + 高亮
+        session.clear_log();
+        session.wave.clear();
+        session.custom.keywords = "告警".to_string();
+        session.on_rx("电压: 1.0V\n告警: 过压\n".as_bytes().to_vec(), None);
+        assert_eq!(session.rows.len(), 1);
+        assert!(session.rows[0].highlight);
+    }
+
+    #[test]
+    fn custom_invalid_rule_reports_error() {
+        let mut session = Session::new(1, "测试".to_string());
+        session.custom.rules = vec![CustomRule {
+            name: "电压".to_string(),
+            pattern: "(".to_string(),
+        }];
+        session.apply_custom_rules();
+        assert!(session.custom_rules_error.is_some());
+    }
+
+    #[test]
+    fn custom_rebuild_backfills_fields_and_wave() {
+        let mut session = Session::new(1, "测试".to_string());
+        session.protocol = Protocol::Custom;
+        session.push_entry(EntryKind::Rx, "电压: 1.5V".as_bytes().to_vec(), None);
+        session.viz = VizMode::Values;
+        session.wave_pattern = "(".to_string(); // 非原始协议下波形正则错误不应影响自定义解析回填
+        session.apply_wave_rule();
+        assert!(session.wave_rule_error.is_none());
+        assert_eq!(session.wave.len(), 1);
+        assert!((session.wave.last().unwrap() - 1.5).abs() < 1e-6);
+        assert!(session
+            .custom_last_fields
+            .iter()
+            .any(|(name, value)| name == "数值" && value == "1.5"));
+    }
+
+    #[test]
+    fn send_text_tools_convert() {
+        let mut session = Session::new(1, "测试".to_string());
+        session.send_text = "41 42".to_string();
+        session.send_hex = true;
+        session.toggle_hex_text();
+        assert!(!session.send_hex);
+        assert_eq!(session.send_text, "AB");
+        session.toggle_hex_text();
+        assert!(session.send_hex);
+        assert_eq!(session.send_text, "41 42");
+
+        session.send_text = "{\"a\":1}".to_string();
+        session.format_json();
+        assert!(session.send_text.contains('\n'));
+        session.merge_lines();
+        assert_eq!(session.send_text, "{ \"a\": 1 }");
+
+        session.send_text = "ts=1700000000".to_string();
+        session.toggle_timestamp();
+        assert!(session.send_text.contains("2023-11-1"));
+        session.toggle_timestamp();
+        assert!(session.send_text.contains("1700000000"));
+    }
+
+    #[test]
+    fn timestamp_formatting_and_validation() {
+        let dt = Local
+            .with_ymd_and_hms(2026, 12, 24, 21, 30, 5)
+            .single()
+            .unwrap();
+        let ms = dt.timestamp_millis();
+        assert_eq!(
+            format_timestamp(ms, "%Y-%m-%d %H:%M:%S%.3f"),
+            "2026-12-24 21:30:05.000"
+        );
+        assert_eq!(format_timestamp(ms, "%H:%M:%S"), "21:30:05");
+        // ...Z 结尾按 UTC 输出
+        let utc_ms = Utc
+            .with_ymd_and_hms(2026, 12, 24, 13, 30, 5)
+            .single()
+            .unwrap()
+            .timestamp_millis();
+        assert_eq!(
+            format_timestamp(utc_ms, "%Y-%m-%dT%H:%M:%SZ"),
+            "2026-12-24T13:30:05Z"
+        );
+        assert!(is_valid_time_format("%Y-%m-%d %H:%M:%S%.3f"));
+        assert!(!is_valid_time_format("%Q"));
+        assert!(!is_valid_time_format("  "));
+        // 非法格式回退默认格式
+        assert_eq!(format_timestamp(ms, "%Q"), "2026-12-24 21:30:05.000");
+
+        let mut session = Session::new(1, "测试".to_string());
+        session.push_entry(EntryKind::Rx, b"x".to_vec(), None);
+        session.time_format = "%H:%M:%S".to_string();
+        session.rebuild_rows();
+        let text = &session.rows.back().unwrap().text;
+        assert_eq!(text.matches(':').count(), 2);
+    }
+
+    #[test]
+    fn checksum_and_csv_tools() {
+        assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
+        assert_eq!(crc32(b""), 0);
+        let mut session = Session::new(1, "测试".to_string());
+        session.send_text = "01 03".to_string();
+        session.send_hex = true;
+        session.append_checksum(ChecksumKind::Crc16);
+        let expected = crate::modbus::crc16(&[1, 3]).to_le_bytes();
+        assert!(session.send_text.ends_with(&format_hex_inline(&expected)));
+
+        session.channels.push(WaveChannel {
+            name: "电压".to_string(),
+            samples: VecDeque::from(vec![1.5f32, 2.0]),
+        });
+        session.channels.push(WaveChannel {
+            name: "电流".to_string(),
+            samples: VecDeque::from(vec![0.5f32]),
+        });
+        let csv = session.export_csv_text();
+        assert!(csv.contains("sample,电压,电流"));
+        assert!(csv.contains("0,1.5,0.5"));
+        assert!(csv.contains("1,2,"));
+    }
+
+    #[test]
+    fn log_search_filter_and_state_roundtrip() {
+        let mut session = Session::new(1, "测试".to_string());
+        session.push_entry(EntryKind::Rx, b"voltage 3.3".to_vec(), None);
+        session.push_entry(EntryKind::Rx, b"current 0.5".to_vec(), None);
+        session.log_search = "VOLT".to_string();
+        session.filter_log = true;
+        session.rebuild_rows();
+        assert_eq!(session.rows.len(), 1);
+        assert!(session.rows[0].text.contains("voltage"));
+        session.filter_log = false;
+        session.rebuild_rows();
+        assert_eq!(session.rows.len(), 2);
+
+        session.custom.rules.push(CustomRule {
+            name: "电流".to_string(),
+            pattern: "电流\\s*[:：=]\\s*(\\d+)".to_string(),
+        });
+        session.batch_delay_ms = 80;
+        session.auto_save = true;
+        let state = session.to_state();
+        let mut restored = Session::new(2, "new".to_string());
+        restored.apply_state(&state);
+        assert_eq!(restored.title, "测试");
+        assert_eq!(restored.custom.rules.len(), 2);
+        assert_eq!(restored.batch_delay_ms, 80);
+        assert!(restored.auto_save);
+        assert_eq!(restored.rows.len(), 0);
+    }
+
+    #[test]
+    fn imports_saved_log_text() {
+        let mut session = Session::new(1, "测试".to_string());
+        let log = "[2026-01-01 00:00:00.000] RX  AT+GETSN:\r\n[2026-01-01 00:00:00.100] TX(1)  41 42\r\n[2026-01-01 00:00:00.200] 提示  已打开\r\n";
+        let (total, rx) = session.import_log_text(log);
+        assert_eq!(total, 2);
+        assert_eq!(rx, 1);
+        assert_eq!(session.rows.len(), 2);
+        assert!(session.rows[0].text.contains("RX  AT+GETSN:"));
+        assert!(session.rows[1].text.contains("TX(1)  AB"));
+        assert_eq!(session.rx_bytes, 9);
+    }
+
+    #[test]
+    fn saves_image_bmp() {
+        let mut session = Session::new(1, "测试".to_string());
+        session.image = ImageConfig {
+            width: 1,
+            height: 2,
+            format: ImageFormat::Rgb888,
+        };
+        session.image_frame = vec![255, 0, 0, 0, 255, 0];
+        let path = std::env::temp_dir().join("serial_assistant_test.bmp");
+        session.save_image_bmp(&path).unwrap();
+        let data = std::fs::read(&path).unwrap();
+        assert_eq!(&data[..2], b"BM");
+        assert_eq!(data.len(), 54 + 2 * 4);
+        // 自下而上：第一行像素是第二行绿色 (BGR: 0,255,0)
+        assert_eq!(&data[54..57], &[0, 255, 0]);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn log_selection_range_and_copy() {
+        let mut session = Session::new(1, "测试".to_string());
+        session.push_entry(EntryKind::Rx, b"one".to_vec(), None);
+        session.push_entry(EntryKind::Rx, b"two".to_vec(), None);
+        session.push_entry(EntryKind::Rx, b"three".to_vec(), None);
+        let ids: Vec<u64> = session.rows.iter().map(|row| row.id).collect();
+        // 反向框选也按范围处理
+        session.log_sel_anchor = Some(ids[2]);
+        session.log_sel_end = Some(ids[0]);
+        assert_eq!(session.selected_log_range(), Some((ids[0], ids[2])));
+        assert_eq!(session.selected_log_count(), 3);
+        let text = session.copy_selected_text();
+        assert!(text.contains("one"));
+        assert!(text.contains("two"));
+        assert!(text.contains("three"));
+        session.clear_log_selection();
+        assert_eq!(session.selected_log_count(), 0);
+        session.select_all_log();
+        assert_eq!(session.selected_log_count(), 3);
+    }
+
+    #[test]
+    fn feeds_image_frames_across_chunks() {
+        let mut session = Session::new(1, "测试".to_string());
+        session.viz = VizMode::Image;
+        session.image = ImageConfig {
+            width: 2,
+            height: 2,
+            format: ImageFormat::Gray8,
+        };
+        session.on_rx(vec![1, 2], None);
+        assert!(session.image_frame.is_empty());
+        session.on_rx(vec![3, 4], None);
+        assert_eq!(session.image_frame, vec![1, 2, 3, 4]);
+        // 后续一次收到多帧时只保留最新完整帧
+        session.on_rx(vec![5, 6, 7, 8, 9, 10, 11, 12], None);
+        assert_eq!(session.image_frame, vec![9, 10, 11, 12]);
+        assert_eq!(session.image_buf_len(), 0);
+    }
+
+    #[test]
+    fn decodes_image_pixel_formats() {
+        assert_eq!(
+            image_pixel_rgb(&[200], ImageFormat::Gray8, 0),
+            Some((200, 200, 200))
+        );
+        let red = 0xF800u16.to_le_bytes();
+        assert_eq!(
+            image_pixel_rgb(&red, ImageFormat::Rgb565, 0),
+            Some((255, 0, 0))
+        );
+        assert_eq!(
+            image_pixel_rgb(&[10, 20, 30], ImageFormat::Rgb888, 0),
+            Some((10, 20, 30))
+        );
+        assert_eq!(image_pixel_rgb(&[1], ImageFormat::Rgb888, 0), None);
+    }
+
+    #[test]
+    fn batch_lines_and_payloads() {
+        let mut session = Session::new(1, "测试".to_string());
+        session.batch_text = "AT+A\r\n\n  AT+B  \n".to_string();
+        assert_eq!(
+            session.batch_lines(),
+            vec!["AT+A".to_string(), "AT+B".to_string()]
+        );
+        session.send_hex = true;
+        session.line_ending = LineEnding::Lf;
+        assert_eq!(session.build_payload_from("41 42").unwrap(), b"AB\n");
+    }
+
+    #[test]
+    fn modbus_rx_feeds_notes_and_waveform() {
+        let mut session = Session::new(1, "测试".to_string());
+        session.protocol = Protocol::ModbusRtu;
+        session.viz = VizMode::Curve;
+        let mut resp = vec![1, 3, 4, 0, 1, 0, 2];
+        crate::modbus::append_crc(&mut resp);
+        session.on_rx(resp, None);
+        assert_eq!(session.rows.len(), 2);
+        assert!(session.rows[1].text.contains("Modbus 响应"));
+        assert_eq!(session.wave.len(), 2);
+        assert_eq!(session.rx_bytes, 9);
+    }

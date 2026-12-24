@@ -421,6 +421,13 @@ impl ModbusBuilder {
         }
         let start = [self.start.to_be_bytes()[0], self.start.to_be_bytes()[1]];
         match self.fc {
+            1 | 2 => {
+                if self.quantity == 0 || self.quantity > 2000 {
+                    return Err("线圈/离散输入数量需在 1..=2000".to_string());
+                }
+                let qty = self.quantity.to_be_bytes();
+                Ok(build_frame(self.addr, self.fc, &[start[0], start[1], qty[0], qty[1]]))
+            }
             3 | 4 => {
                 if self.quantity == 0 || self.quantity > 125 {
                     return Err("寄存器数量需在 1..=125".to_string());
@@ -428,9 +435,34 @@ impl ModbusBuilder {
                 let qty = self.quantity.to_be_bytes();
                 Ok(build_frame(self.addr, self.fc, &[start[0], start[1], qty[0], qty[1]]))
             }
+            5 => {
+                let value = match self.quantity {
+                    0 => 0x0000u16,
+                    1 => 0xFF00u16,
+                    _ => return Err("线圈值只能是 0(OFF) 或 1(ON)".to_string()),
+                };
+                let value = value.to_be_bytes();
+                Ok(build_frame(self.addr, 5, &[start[0], start[1], value[0], value[1]]))
+            }
             6 => {
                 let value = self.quantity.to_be_bytes();
                 Ok(build_frame(self.addr, 6, &[start[0], start[1], value[0], value[1]]))
+            }
+            0x0F => {
+                let bits = parse_bit_list(&self.values_text)?;
+                if bits.is_empty() || bits.len() > 1968 {
+                    return Err("线圈数量需在 1..=1968".to_string());
+                }
+                let qty = (bits.len() as u16).to_be_bytes();
+                let byte_count = bits.len().div_ceil(8);
+                let mut payload = vec![start[0], start[1], qty[0], qty[1], byte_count as u8];
+                payload.resize(payload.len() + byte_count, 0);
+                for (index, bit) in bits.iter().enumerate() {
+                    if *bit {
+                        payload[5 + index / 8] |= 1 << (index % 8);
+                    }
+                }
+                Ok(build_frame(self.addr, 0x0F, &payload))
             }
             0x10 => {
                 let values = parse_u16_list(&self.values_text)?;
@@ -447,6 +479,24 @@ impl ModbusBuilder {
             other => Err(format!("不支持的功能码 0x{other:02X}")),
         }
     }
+}
+
+/// 解析线圈值列表（1/0 或 on/off，逗号/空白分隔）。
+pub fn parse_bit_list(text: &str) -> Result<Vec<bool>, String> {
+    let mut bits = Vec::new();
+    for token in text.split(|c: char| {
+        c.is_whitespace() || c == ',' || c == ';' || c == '，'
+    }) {
+        if token.is_empty() {
+            continue;
+        }
+        match token {
+            "1" | "on" | "ON" | "true" | "True" => bits.push(true),
+            "0" | "off" | "OFF" | "false" | "False" => bits.push(false),
+            _ => return Err(format!("无效的线圈值: {token}")),
+        }
+    }
+    Ok(bits)
 }
 
 pub fn parse_u16_list(text: &str) -> Result<Vec<u16>, String> {
@@ -530,6 +580,26 @@ mod tests {
         assert_eq!(frame[6], 4); // byte count
         assert!(crc_ok(&frame));
         b.values_text = "abc".to_string();
+        assert!(b.build().is_err());
+
+        // 01 读线圈 / 05 写单线圈 / 0F 写多线圈
+        let mut b = ModbusBuilder::default();
+        b.fc = 1;
+        b.quantity = 10;
+        let frame = b.build().unwrap();
+        assert_eq!(frame[1], 1);
+        b.fc = 5;
+        b.quantity = 1;
+        let frame = b.build().unwrap();
+        assert!(frame[4..6] == [0xFF, 0x00]);
+        b.fc = 0x0F;
+        b.values_text = "1,0,1,1".to_string();
+        let frame = b.build().unwrap();
+        assert_eq!(frame[6], 1); // byte count
+        assert_eq!(frame[7], 0b0000_1101);
+        assert!(crc_ok(&frame));
+        b.fc = 5;
+        b.quantity = 2;
         assert!(b.build().is_err());
     }
 }

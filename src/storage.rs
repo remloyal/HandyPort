@@ -3,6 +3,14 @@
 use std::fs;
 use std::path::PathBuf;
 
+use serde::{Deserialize, Serialize};
+
+use crate::session::{
+    CustomConfig, DisplayMode, EncodingKind, ImageConfig, Kind, LineEnding, Protocol, VizMode,
+};
+use crate::spectrum::SpectrumWindow;
+use crate::transport::{ComConfig, HidConfig};
+
 const MAX_HISTORY: usize = 200;
 
 pub fn data_dir() -> PathBuf {
@@ -18,6 +26,84 @@ fn history_path() -> PathBuf {
 
 fn config_path() -> PathBuf {
     data_dir().join("config.txt")
+}
+
+fn state_path() -> PathBuf {
+    data_dir().join("state.json")
+}
+
+/// 可持久化的单会话配置（不含日志、连接状态和运行时队列）。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SessionState {
+    pub title: String,
+    pub kind: Kind,
+    pub com: ComConfig,
+    pub hid: HidConfig,
+    #[serde(default)]
+    pub display_mode: DisplayMode,
+    pub encoding: EncodingKind,
+    pub show_time: bool,
+    #[serde(default)]
+    pub show_delta: bool,
+    #[serde(default)]
+    pub log_keywords: String,
+    pub show_tx: bool,
+    pub auto_scroll: bool,
+    pub protocol: Protocol,
+    pub send_hex: bool,
+    pub line_ending: LineEnding,
+    pub auto_interval_ms: u32,
+    pub batch_mode: bool,
+    pub batch_text: String,
+    pub batch_delay_ms: u32,
+    pub viz: VizMode,
+    pub wave_preset: u8,
+    pub wave_pattern: String,
+    pub sample_rate_hz: u32,
+    #[serde(default)]
+    pub spectrum_window: SpectrumWindow,
+    #[serde(default)]
+    pub spectrum_log: bool,
+    pub custom: CustomConfig,
+    pub image: ImageConfig,
+    pub auto_save: bool,
+    #[serde(default)]
+    pub auto_reconnect: bool,
+}
+
+impl Default for SessionState {
+    fn default() -> Self {
+        let session = crate::session::Session::new(1, "会话 1".to_string());
+        session.to_state()
+    }
+}
+
+/// 持久化的全部会话配置与当前选中项。
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppState {
+    pub sessions: Vec<SessionState>,
+    pub active_index: usize,
+}
+
+pub fn load_state() -> Option<AppState> {
+    let text = fs::read_to_string(state_path()).ok()?;
+    let state: AppState = serde_json::from_str(&text).ok()?;
+    if state.sessions.is_empty() {
+        None
+    } else {
+        Some(state)
+    }
+}
+
+pub fn save_state(state: &AppState) -> Result<(), String> {
+    let path = state_path();
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let text = serde_json::to_string_pretty(state).map_err(|e| e.to_string())?;
+    fs::write(path, text.as_bytes()).map_err(|e| e.to_string())
 }
 
 fn commands_path() -> PathBuf {

@@ -2,9 +2,30 @@
 
 use std::f32::consts::PI;
 
-/// 取最近 `max_len` 个样本中最大的 2 的幂长度（至少 4）做 FFT。
-/// 返回 (幅度谱 bins 0..n/2, 实际使用点数 n)；样本不足 4 个返回空。
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum SpectrumWindow {
+    #[default]
+    Hann,
+    Hamming,
+    Blackman,
+    Rect,
+}
+
+/// 取最近 `max_len` 个样本中最大的 2 的幂长度（至少 4）做 FFT（默认汉宁窗）。
+#[cfg(test)]
 pub fn magnitude_spectrum(samples: &[f32], max_len: usize) -> (Vec<f32>, usize) {
+    magnitude_spectrum_window(samples, max_len, SpectrumWindow::Hann)
+}
+
+/// 取最近 `max_len` 个样本中最大的 2 的幂长度（至少 4）做 FFT，使用指定窗函数。
+/// 返回 (幅度谱 bins 0..n/2, 实际使用点数 n)；样本不足 4 个返回空。
+pub fn magnitude_spectrum_window(
+    samples: &[f32],
+    max_len: usize,
+    window: SpectrumWindow,
+) -> (Vec<f32>, usize) {
     let limit = samples.len().min(max_len);
     if limit < 4 {
         return (Vec::new(), 0);
@@ -17,9 +38,16 @@ pub fn magnitude_spectrum(samples: &[f32], max_len: usize) -> (Vec<f32>, usize) 
     let mut re = vec![0.0f32; n];
     let mut im = vec![0.0f32; n];
     for (i, &value) in slice.iter().enumerate() {
-        // 汉宁窗，减少截断导致的频谱泄漏
-        let window = 0.5 - 0.5 * (2.0 * PI * i as f32 / (n as f32 - 1.0)).cos();
-        re[i] = value * window;
+        let x = i as f32 / (n as f32 - 1.0);
+        let factor = match window {
+            SpectrumWindow::Rect => 1.0,
+            SpectrumWindow::Hann => 0.5 - 0.5 * (2.0 * PI * x).cos(),
+            SpectrumWindow::Hamming => 0.54 - 0.46 * (2.0 * PI * x).cos(),
+            SpectrumWindow::Blackman => {
+                0.42 - 0.5 * (2.0 * PI * x).cos() + 0.08 * (4.0 * PI * x).cos()
+            }
+        };
+        re[i] = value * factor;
     }
 
     // 位反转置换

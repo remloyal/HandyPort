@@ -1,0 +1,354 @@
+//! 文本/时间/HEX 等工具函数。
+
+use chrono::{Local, TimeZone, Utc};
+use encoding_rs::GBK;
+use regex::Regex;
+
+use crate::session_types::{CustomRule, EncodingKind};
+use crate::waveform::Waveform;
+
+pub const DEFAULT_TIME_FORMAT: &str = "%Y-%m-%d %H:%M:%S%.3f";
+/// 预设：(显示名, chrono 格式)。以字面 Z 结尾的格式按 UTC 时间输出。
+pub const TIME_FORMAT_PRESETS: [(&str, &str); 5] = [
+    ("YYYY-MM-DD HH:MM:SS.SSS", "%Y-%m-%d %H:%M:%S%.3f"),
+    ("YYYY-MM-DD HH:MM:SS", "%Y-%m-%d %H:%M:%S"),
+    ("YYYY-MM-DD", "%Y-%m-%d"),
+    ("YYYY-MM-DDTHH:MM:SS", "%Y-%m-%dT%H:%M:%S"),
+    ("YYYY-MM-DDTHH:MM:SSZ", "%Y-%m-%dT%H:%M:%SZ"),
+];
+
+pub fn is_valid_time_format(format: &str) -> bool {
+    let trimmed = format.trim();
+    !trimmed.is_empty()
+        && !chrono::format::StrftimeItems::new(trimmed)
+            .any(|item| matches!(item, chrono::format::Item::Error))
+}
+
+pub fn format_timestamp(timestamp_ms: i64, format: &str) -> String {
+    let fmt = if is_valid_time_format(format) {
+        format.trim()
+    } else {
+        DEFAULT_TIME_FORMAT
+    };
+    // 格式以字面 Z 结尾时表示 UTC（ISO 8601 的 ...Z 形式）
+    let utc = fmt.ends_with('Z');
+    match Local.timestamp_millis_opt(timestamp_ms).single() {
+        Some(dt) if utc => dt.with_timezone(&Utc).format(fmt).to_string(),
+        Some(dt) => dt.format(fmt).to_string(),
+        None => String::new(),
+    }
+}
+
+/// 波形数值提取预设（0=所有数值，1=电压 V 后缀，2=电压关键字，3=自定义正则）。
+
+pub fn parse_hex(input: &str) -> Result<Vec<u8>, String> {
+    let mut chars = input.chars().peekable();
+    let mut bytes = Vec::new();
+    let mut high: Option<u8> = None;
+    let mut position = 0usize;
+    while let Some(ch) = chars.next() {
+        position += 1;
+        if ch.is_whitespace() || matches!(ch, ',' | ';' | ':' | '-' | '_') {
+            continue;
+        }
+        if high.is_none() && ch == '0' && matches!(chars.peek(), Some('x' | 'X')) {
+            chars.next();
+            position += 1;
+            continue;
+        }
+        let Some(value) = ch.to_digit(16) else {
+            return Err(format!("第 {position} 个字符不是十六进制: '{ch}'"));
+        };
+        let value = value as u8;
+        match high {
+            None => high = Some(value),
+            Some(h) => {
+                bytes.push((h << 4) | value);
+                high = None;
+            }
+        }
+    }
+    if high.is_some() {
+        return Err("十六进制字符个数为奇数".to_string());
+    }
+    Ok(bytes)
+}
+
+pub(crate) fn format_delta(delta_ms: i64) -> String {
+    if delta_ms >= 0 {
+        format!("+{delta_ms}ms")
+    } else {
+        format!("{delta_ms}ms")
+    }
+}
+
+/// HEX + ASCII 同屏格式：每行 16 字节，前有偏移，后接可打印 ASCII。
+pub fn format_hex_ascii(bytes: &[u8]) -> String {
+    if bytes.is_empty() {
+        return String::new();
+    }
+    let mut out = String::new();
+    for (chunk_index, chunk) in bytes.chunks(16).enumerate() {
+        if chunk_index > 0 {
+            out.push('\n');
+        }
+        out.push_str(&format!("{:04X}  ", chunk_index * 16));
+        for i in 0..16 {
+            if let Some(byte) = chunk.get(i) {
+                out.push_str(&format!("{byte:02X} "));
+            } else {
+                out.push_str("   ");
+            }
+        }
+        out.push_str(" |");
+        for &byte in chunk {
+            let ch = if (0x20..=0x7E).contains(&byte) {
+                byte as char
+            } else {
+                '.'
+            };
+            out.push(ch);
+        }
+        out.push('|');
+    }
+    out
+}
+
+pub fn format_hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 3);
+    for (index, byte) in bytes.iter().enumerate() {
+        if index > 0 {
+            if index % 16 == 0 {
+                out.push('\n');
+            } else {
+                out.push(' ');
+            }
+        }
+        out.push_str(&format!("{byte:02X}"));
+    }
+    out
+}
+
+/// 单行十六进制（用于回填发送框）。
+pub fn format_hex_inline(bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .map(|b| format!("{b:02X}"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+pub(crate) fn crc32(data: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &byte in data {
+        crc ^= byte as u32;
+        for _ in 0..8 {
+            if crc & 1 != 0 {
+                crc = (crc >> 1) ^ 0xEDB8_8320;
+            } else {
+                crc >>= 1;
+            }
+        }
+    }
+    !crc
+}
+
+pub(crate) fn csv_number(value: f32) -> String {
+    let mut text = format!("{value:.6}");
+    if text.contains('.') {
+        while text.ends_with('0') {
+            text.pop();
+        }
+        if text.ends_with('.') {
+            text.pop();
+        }
+    }
+    text
+}
+
+pub(crate) fn compile_rules(rules: &[CustomRule]) -> Result<Vec<(String, Regex)>, String> {
+    let mut compiled = Vec::new();
+    for rule in rules {
+        let pattern = rule.pattern.trim();
+        if pattern.is_empty() {
+            continue;
+        }
+        let regex = Regex::new(pattern)
+            .map_err(|e| format!("字段“{}”正则错误: {e}", rule.name.trim()))?;
+        compiled.push((rule.name.trim().to_string(), regex));
+    }
+    Ok(compiled)
+}
+
+pub(crate) fn extract_fields(text: &str, rules: &[(String, Regex)]) -> Vec<(String, String)> {
+    let mut fields = Vec::new();
+    for (name, regex) in rules {
+        if let Some(captures) = regex.captures(text) {
+            if let Some(matched) = captures.get(1).or_else(|| captures.get(0)) {
+                fields.push((name.clone(), matched.as_str().trim().to_string()));
+            }
+        }
+    }
+    fields
+}
+
+pub(crate) fn pick_plot_value(fields: &[(String, String)], plot_field: &str) -> Option<f32> {
+    let wanted = plot_field.trim();
+    let parse = |value: &str| value.trim().parse::<f32>().ok().filter(|v| v.is_finite());
+    if wanted.is_empty() {
+        fields.iter().find_map(|(_, value)| parse(value))
+    } else {
+        fields
+            .iter()
+            .find(|(name, _)| name.trim() == wanted)
+            .and_then(|(_, value)| parse(value))
+    }
+}
+
+pub(crate) fn parse_tag_id(tag: &str, prefix: &str) -> Option<u8> {
+    let rest = tag.strip_prefix(prefix)?;
+    let inner = rest.strip_prefix('(')?.strip_suffix(')')?;
+    inner.parse::<u8>().ok()
+}
+
+pub(crate) fn parse_import_body(body: &str) -> Vec<u8> {
+    let tokens: Vec<&str> = body.split_whitespace().collect();
+    if !tokens.is_empty()
+        && tokens
+            .iter()
+            .all(|token| token.len() == 2 && token.chars().all(|c| c.is_ascii_hexdigit()))
+    {
+        if let Ok(bytes) = parse_hex(body) {
+            return bytes;
+        }
+    }
+    body.as_bytes().to_vec()
+}
+
+pub(crate) fn keyword_matches(keywords: &str, text: &str) -> bool {
+    let list = parse_keywords(keywords);
+    if list.is_empty() {
+        return false;
+    }
+    let lower = text.to_lowercase();
+    list.iter().any(|keyword| lower.contains(&keyword.to_lowercase()))
+}
+
+pub(crate) fn parse_keywords(text: &str) -> Vec<String> {
+    text.split(|c: char| c == ',' || c == '，' || c == ';' || c == '；' || c.is_whitespace())
+        .map(|item| item.trim().to_string())
+        .filter(|item| !item.is_empty())
+        .collect()
+}
+
+pub(crate) fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return None;
+    }
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
+}
+
+/// 解析帧分隔符文本中的转义序列，并按当前编码转成字节。
+pub(crate) fn decode_separator(input: &str, encoding: EncodingKind) -> Vec<u8> {
+    if input.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut plain = String::new();
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch != '\\' {
+            plain.push(ch);
+            continue;
+        }
+        match chars.next() {
+            Some('n') => plain.push('\n'),
+            Some('r') => plain.push('\r'),
+            Some('t') => plain.push('\t'),
+            Some('0') => plain.push('\0'),
+            Some('\\') => plain.push('\\'),
+            Some('x') | Some('X') => {
+                let hex: String = chars.by_ref().take(2).collect();
+                match u8::from_str_radix(&hex, 16) {
+                    Ok(byte) if hex.len() == 2 => {
+                        out.extend_from_slice(&encode_text(&plain, encoding));
+                        plain.clear();
+                        out.push(byte);
+                    }
+                    _ => {
+                        plain.push('\\');
+                        plain.push('x');
+                        plain.push_str(&hex);
+                    }
+                }
+            }
+            Some(other) => {
+                plain.push('\\');
+                plain.push(other);
+            }
+            None => plain.push('\\'),
+        }
+    }
+    out.extend_from_slice(&encode_text(&plain, encoding));
+    out
+}
+
+/// 按正则从文本提取数值：优先取第 1 个捕获组，否则取整个匹配。
+pub(crate) fn push_wave_from_text(wave: &mut Waveform, regex: &Regex, text: &str) {
+    for captures in regex.captures_iter(text) {
+        let matched = captures.get(1).or_else(|| captures.get(0));
+        if let Some(matched) = matched {
+            if let Ok(value) = matched.as_str().parse::<f32>() {
+                wave.push(value);
+            }
+        }
+    }
+}
+
+/// 裁掉 HID 定长报告的填充：遇到 0x00 视为字符串结束，并去掉尾部 0xFF。
+pub fn trim_hid_padding(bytes: &[u8]) -> &[u8] {
+    let end = bytes.iter().position(|&b| b == 0x00).unwrap_or(bytes.len());
+    let mut slice = &bytes[..end];
+    while let Some(&last) = slice.last() {
+        if last == 0xFF {
+            slice = &slice[..slice.len() - 1];
+        } else {
+            break;
+        }
+    }
+    slice
+}
+
+pub fn decode_text(bytes: &[u8], encoding: EncodingKind) -> String {
+    let decoded = match encoding {
+        EncodingKind::Utf8 => String::from_utf8_lossy(bytes).into_owned(),
+        EncodingKind::Gbk => {
+            let (text, _, _) = GBK.decode(bytes);
+            text.into_owned()
+        }
+    };
+    let normalized = decoded.replace("\r\n", "\n").replace('\r', "\n");
+    let mut out = String::with_capacity(normalized.len());
+    for ch in normalized.chars() {
+        if ch == '\n' || ch == '\t' || ch == ' ' {
+            out.push(ch);
+        } else if ch.is_control() {
+            out.push('·');
+        } else {
+            out.push(ch);
+        }
+    }
+    out.trim_end_matches('\n').to_string()
+}
+
+pub fn encode_text(text: &str, encoding: EncodingKind) -> Vec<u8> {
+    match encoding {
+        EncodingKind::Utf8 => text.as_bytes().to_vec(),
+        EncodingKind::Gbk => {
+            let (bytes, _, _) = GBK.encode(text);
+            bytes.into_owned()
+        }
+    }
+}

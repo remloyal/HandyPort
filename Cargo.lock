@@ -2279,6 +2279,7 @@ dependencies = [
  "encoding_rs",
  "hidapi",
  "regex",
+ "serde",
  "serde_json",
  "serialport",
  "ureq",

@@ -1,0 +1,528 @@
+use cpui::{Color, FileDialog, Font, Rect, Sizing, Theme, Ui};
+
+use crate::session::{
+    ImageFormat, Protocol, Session, image_pixel_rgb,
+};
+use crate::spectrum::{SpectrumWindow, magnitude_spectrum_window};
+
+pub(crate) fn series_color(theme: &Theme, index: usize) -> Color {
+    let palette = [
+        theme.accent,
+        theme.success,
+        theme.warning,
+        theme.danger,
+        Color::hex(0xa855f7),
+        Color::hex(0x0891b2),
+    ];
+    palette[index % palette.len()]
+}
+
+/// 曲线数据源：自定义解析协议优先用多字段通道，否则用单一波形样本。
+pub(crate) fn curve_series(session: &Session) -> Vec<(String, Vec<f32>)> {
+    if session.protocol == Protocol::Custom && !session.channels.is_empty() {
+        return session
+            .channels
+            .iter()
+            .map(|channel| {
+                (
+                    channel.name.clone(),
+                    channel.samples.iter().copied().collect(),
+                )
+            })
+            .collect();
+    }
+    if session.wave.len() == 0 {
+        return Vec::new();
+    }
+    vec![(
+        "数值".to_string(),
+        session.wave.samples().iter().copied().collect(),
+    )]
+}
+
+pub(crate) fn curve_ui(ui: &mut Ui<'_>, session: &mut Session, pending_export_csv: &mut Option<usize>) {
+    let theme = ui.theme();
+    ui.row()
+        .w_fill()
+        .gap(8.0)
+        .items_center()
+        .flex_wrap()
+        .children(|ui| {
+            ui.text("曲线绘图器").text_sm().muted();
+            if session.protocol == Protocol::Custom {
+                let text = if !session.channels.is_empty() {
+                    format!("多字段曲线 {} 条", session.channels.len())
+                } else {
+                    let field = if session.custom.plot_field.trim().is_empty() {
+                        "首个数值字段".to_string()
+                    } else {
+                        session.custom.plot_field.trim().to_string()
+                    };
+                    format!("取自自定义解析字段: {field}")
+                };
+                ui.text(text).text_sm().muted();
+            } else {
+                let presets = [
+                    (0u8, "所有数值"),
+                    (1, "电压 (V 后缀)"),
+                    (2, "电压 (关键字)"),
+                    (3, "自定义正则"),
+                ];
+                if ui
+                    .select(&mut session.wave_preset, &presets)
+                    .w(150)
+                    .tooltip("从接收日志文本中提取数值的规则")
+                    .changed()
+                {
+                    let preset = session.wave_preset;
+                    session.set_wave_preset(preset);
+                }
+                if session.wave_preset == 3 {
+                    let submitted = ui
+                        .text_input(&mut session.wave_pattern)
+                        .mono()
+                        .w(230)
+                        .placeholder("正则表达式，取第 1 个捕获组")
+                        .submitted();
+                    let apply = ui.button("应用").small().clicked();
+                    if submitted || apply {
+                        session.apply_wave_rule();
+                    }
+                }
+                if let Some(err) = &session.wave_rule_error {
+                    ui.text(err).text_sm().text_color(theme.danger);
+                }
+            }
+            if ui.button("清空").small().clicked() {
+                session.clear_numeric_data();
+            }
+            if ui
+                .button("导出 CSV")
+                .small()
+                .tooltip("把当前曲线数据导出为 CSV 文件")
+                .clicked()
+            {
+                *pending_export_csv = Some(session.id);
+                ui.show_file_dialog(
+                    "export_csv",
+                    FileDialog::save_file()
+                        .filter("CSV 文件", &["csv"])
+                        .file_name("curve.csv"),
+                );
+            }
+            if let Some((min, max)) = session.wave.range() {
+                ui.text(format!(
+                    "样本 {}  最新 {}  最小 {}  最大 {}",
+                    session.wave.len(),
+                    fmt_number(session.wave.last().unwrap_or(0.0)),
+                    fmt_number(min),
+                    fmt_number(max)
+                ))
+                .text_sm()
+                .mono();
+            } else if !session.channels.is_empty() {
+                let max_samples = session
+                    .channels
+                    .iter()
+                    .map(|c| c.samples.len())
+                    .max()
+                    .unwrap_or(0);
+                ui.text(format!(
+                    "通道 {}  样本 {}",
+                    session.channels.len(),
+                    max_samples
+                ))
+                .text_sm()
+                .mono();
+            } else {
+                ui.text("等待数值样本…").text_sm().muted();
+            }
+        });
+
+    let series = curve_series(session);
+    let colors: Vec<Color> = (0..series.len())
+        .map(|index| series_color(&theme, index))
+        .collect();
+    if !series.is_empty() && (session.protocol == Protocol::Custom || series.len() > 1) {
+        ui.row()
+            .w_fill()
+            .gap(10.0)
+            .items_center()
+            .flex_wrap()
+            .children(|ui| {
+                for (index, (name, values)) in series.iter().enumerate() {
+                    ui.row().gap(4.0).items_center().children(|ui| {
+                        ui.text("●").text_sm().text_color(colors[index]);
+                        let latest = values
+                            .last()
+                            .map(|value| fmt_number(*value))
+                            .unwrap_or_else(|| "-".to_string());
+                        ui.text(format!("{name}: {latest}"))
+                            .text_sm()
+                            .mono();
+                    });
+                }
+            });
+    }
+
+    ui.canvas(Sizing::FILL, Sizing::FILL).paint(|p| {
+        let (w, h) = p.size();
+        let theme = *p.theme();
+        p.rect(Rect::new(0.0, 0.0, w, h), theme.surface);
+        if w <= 2.0 || h <= 2.0 {
+            return;
+        }
+        for i in 1..4 {
+            let y = h * i as f32 / 4.0;
+            p.line((0.0, y), (w, y), 1.0, theme.border);
+        }
+        let mut min = f32::INFINITY;
+        let mut max = f32::NEG_INFINITY;
+        let mut max_len = 0usize;
+        for (_, values) in &series {
+            max_len = max_len.max(values.len());
+            for &value in values {
+                min = min.min(value);
+                max = max.max(value);
+            }
+        }
+        if max_len < 2 || !min.is_finite() || !max.is_finite() {
+            return;
+        }
+        if (max - min).abs() < f32::EPSILON {
+            min -= 1.0;
+            max += 1.0;
+        }
+        let padding = (max - min) * 0.1;
+        let (lo, hi) = (min - padding, max + padding);
+        let top = 8.0;
+        let plot_h = (h - 16.0).max(1.0);
+        let step_x = w / (max_len - 1) as f32;
+        let y_of = |value: f32| top + (1.0 - (value - lo) / (hi - lo)) * plot_h;
+        for (series_index, (_, values)) in series.iter().enumerate() {
+            let color = colors[series_index];
+            let mut previous: Option<(f32, f32)> = None;
+            for (index, &value) in values.iter().enumerate() {
+                let point = (index as f32 * step_x, y_of(value));
+                if let Some(from) = previous {
+                    p.line(from, point, 1.5, color);
+                }
+                previous = Some(point);
+            }
+        }
+        let font = Font::ui(11.0);
+        p.text(font, (8.0, 4.0), format!("{:.3}", hi), theme.muted_foreground);
+        p.text(font, (8.0, h - 16.0), format!("{:.3}", lo), theme.muted_foreground);
+    });
+}
+
+pub(crate) fn values_ui(ui: &mut Ui<'_>, session: &mut Session) {
+    let theme = ui.theme();
+    let mut cards: Vec<(String, String)> = Vec::new();
+    let from_custom = session.protocol == Protocol::Custom && !session.custom_last_fields.is_empty();
+    if from_custom {
+        cards = session.custom_last_fields.clone();
+    } else if let Some((min, max)) = session.wave.range() {
+        cards.push((
+            "最新值".to_string(),
+            fmt_number(session.wave.last().unwrap_or(0.0)),
+        ));
+        cards.push(("最小值".to_string(), fmt_number(min)));
+        cards.push(("最大值".to_string(), fmt_number(max)));
+        cards.push(("样本数".to_string(), session.wave.len().to_string()));
+    }
+    ui.row()
+        .w_fill()
+        .gap(8.0)
+        .items_center()
+        .flex_wrap()
+        .children(|ui| {
+            ui.text("数值显示").text_sm().muted();
+            if ui.button("清空").small().clicked() {
+                session.clear_numeric_data();
+            }
+            if from_custom {
+                ui.text("来自自定义解析字段").text_sm().muted();
+            } else {
+                ui.text("取波形数值样本（按当前协议/规则提取）")
+                    .text_sm()
+                    .muted();
+            }
+        });
+    if cards.is_empty() {
+        ui.column()
+            .w_fill()
+            .h_fill()
+            .center()
+            .bordered()
+            .rounded_md()
+            .children(|ui| {
+                ui.text("等待数值…").muted();
+            });
+        return;
+    }
+    ui.row()
+        .w_fill()
+        .gap(8.0)
+        .flex_wrap()
+        .items_start()
+        .children(|ui| {
+            for (name, value) in &cards {
+                ui.column()
+                    .min_w(130.0)
+                    .p(10.0)
+                    .gap(2.0)
+                    .bg_surface()
+                    .bordered()
+                    .rounded_md()
+                    .children(|ui| {
+                        ui.text(name).text_sm().muted();
+                        ui.text(value)
+                            .text_size(22.0)
+                            .mono()
+                            .text_color(theme.accent);
+                    });
+            }
+        });
+}
+
+pub(crate) fn spectrum_ui(ui: &mut Ui<'_>, session: &mut Session) {
+    let samples: Vec<f32> = session.wave.samples().iter().copied().collect();
+    let (bins, n) = magnitude_spectrum_window(&samples, 512, session.spectrum_window);
+    let log_scale = session.spectrum_log;
+    let mut peak_bin: Option<usize> = None;
+    for (index, &magnitude) in bins.iter().enumerate().skip(1) {
+        if peak_bin.is_none_or(|best| magnitude > bins[best]) {
+            peak_bin = Some(index);
+        }
+    }
+    let sample_rate = session.sample_rate_hz;
+    ui.row()
+        .w_fill()
+        .gap(8.0)
+        .items_center()
+        .flex_wrap()
+        .children(|ui| {
+            ui.text("频谱图").text_sm().muted();
+            ui.text("采样率").text_sm().muted();
+            ui.number_input(&mut session.sample_rate_hz, 1..=1_000_000)
+                .w(86)
+                .tooltip("用于把频点换算成频率（Hz）");
+            ui.text("Hz").text_sm().muted();
+            let windows = [
+                (SpectrumWindow::Hann, "窗: 汉宁"),
+                (SpectrumWindow::Hamming, "窗: 海明"),
+                (SpectrumWindow::Blackman, "窗: Blackman"),
+                (SpectrumWindow::Rect, "窗: 矩形"),
+            ];
+            ui.select(&mut session.spectrum_window, &windows)
+                .w(124)
+                .tooltip("FFT 加窗类型：减少频谱泄漏");
+            ui.checkbox(&mut session.spectrum_log, "对数幅度")
+                .tooltip("以 dB 刻度显示幅度（0 ~ -60dB）");
+            if ui.button("清空").small().clicked() {
+                session.wave.clear();
+            }
+            if bins.len() < 2 {
+                ui.text("需要至少 4 个数值样本").text_sm().muted();
+            } else if let Some(bin) = peak_bin {
+                let hz = bin as f32 * sample_rate as f32 / n as f32;
+                ui.text(format!(
+                    "峰值 {:.1} Hz（频点 {}，N={}，样本 {}）",
+                    hz,
+                    bin,
+                    n,
+                    samples.len()
+                ))
+                .text_sm()
+                .mono();
+            }
+        });
+
+    ui.canvas(Sizing::FILL, Sizing::FILL).paint(|p| {
+        let (w, h) = p.size();
+        let theme = *p.theme();
+        p.rect(Rect::new(0.0, 0.0, w, h), theme.surface);
+        if w <= 2.0 || h <= 2.0 || bins.len() < 2 {
+            return;
+        }
+        for i in 1..4 {
+            let y = h * i as f32 / 4.0;
+            p.line((0.0, y), (w, y), 1.0, theme.border);
+        }
+        let max_mag = bins.iter().skip(1).copied().fold(0.0f32, f32::max);
+        if max_mag <= 0.0 {
+            p.text(Font::ui(12.0), (10.0, 10.0), "无信号", theme.muted_foreground);
+            return;
+        }
+        let count = bins.len() - 1;
+        let step_x = w / count.max(1) as f32;
+        let mut previous: Option<(f32, f32)> = None;
+        for index in 1..bins.len() {
+            let x = (index - 1) as f32 * step_x + step_x * 0.5;
+            let raw = (bins[index] / max_mag).clamp(0.0, 1.0);
+            let value = if log_scale {
+                let db = 20.0 * (raw + 1e-6).log10();
+                ((db + 60.0) / 60.0).clamp(0.0, 1.0)
+            } else {
+                raw
+            };
+            let y = h - 8.0 - value * (h - 24.0);
+            if let Some(from) = previous {
+                p.line(from, (x, y), 1.5, theme.accent);
+            }
+            previous = Some((x, y));
+        }
+        let font = Font::ui(11.0);
+        p.text(font, (8.0, h - 16.0), "0 Hz", theme.muted_foreground);
+        p.text(
+            font,
+            ((w - 80.0).max(0.0), h - 16.0),
+            format!("{:.1} Hz", sample_rate as f32 / 2.0),
+            theme.muted_foreground,
+        );
+    });
+}
+
+pub(crate) fn image_ui(ui: &mut Ui<'_>, session: &mut Session, pending_export_image: &mut Option<usize>) {
+    let mut config_changed = false;
+    ui.row()
+        .w_fill()
+        .gap(8.0)
+        .items_center()
+        .flex_wrap()
+        .children(|ui| {
+            ui.text("图像调试").text_sm().muted();
+            ui.text("宽").text_sm().muted();
+            if ui
+                .number_input(&mut session.image.width, 1..=1024)
+                .w(70)
+                .no_steppers()
+                .changed()
+            {
+                config_changed = true;
+            }
+            ui.text("高").text_sm().muted();
+            if ui
+                .number_input(&mut session.image.height, 1..=1024)
+                .w(70)
+                .no_steppers()
+                .changed()
+            {
+                config_changed = true;
+            }
+            let formats = [
+                (ImageFormat::Gray8, "灰度 8bit"),
+                (ImageFormat::Rgb565, "RGB565 小端"),
+                (ImageFormat::Rgb565Be, "RGB565 大端"),
+                (ImageFormat::Rgb888, "RGB888"),
+                (ImageFormat::Bgr888, "BGR888"),
+            ];
+            if ui
+                .select(&mut session.image.format, &formats)
+                .w(128)
+                .tooltip("原始像素格式")
+                .changed()
+            {
+                config_changed = true;
+            }
+            if ui.button("清空").small().clicked() {
+                session.clear_image();
+            }
+            if ui
+                .button("保存图像")
+                .small()
+                .tooltip("把当前完整图像帧保存为 BMP 文件")
+                .clicked()
+            {
+                *pending_export_image = Some(session.id);
+                ui.show_file_dialog(
+                    "export_image",
+                    FileDialog::save_file()
+                        .filter("BMP 图像", &["bmp"])
+                        .file_name("image.bmp"),
+                );
+            }
+            let frame_size = session.image.frame_size();
+            let has_frame = frame_size > 0 && session.image_frame.len() >= frame_size;
+            ui.text(format!(
+                "帧大小 {} B；已缓存 {} B；{}",
+                frame_size,
+                session.image_buf_len(),
+                if has_frame { "已显示一帧" } else { "等待完整帧" }
+            ))
+            .text_sm()
+            .muted();
+        });
+    if config_changed {
+        session.clear_image();
+    }
+
+    let frame = &session.image_frame;
+    let image = session.image.clone();
+    let frame_size = image.frame_size();
+    ui.canvas(Sizing::FILL, Sizing::FILL).paint(|p| {
+        let (w, h) = p.size();
+        let theme = *p.theme();
+        p.rect(Rect::new(0.0, 0.0, w, h), theme.surface);
+        if w <= 2.0
+            || h <= 2.0
+            || frame_size == 0
+            || frame.len() < frame_size
+            || image.width == 0
+            || image.height == 0
+        {
+            p.text(
+                Font::ui(12.0),
+                (10.0, 10.0),
+                "等待图像数据（按 宽 × 高 × 每像素字节数 接收原始帧）",
+                theme.muted_foreground,
+            );
+            return;
+        }
+        let width = image.width as usize;
+        let height = image.height as usize;
+        let scale = (w / width as f32).min(h / height as f32).max(0.01);
+        let display_w = width as f32 * scale;
+        let display_h = height as f32 * scale;
+        let offset_x = (w - display_w) / 2.0;
+        let offset_y = (h - display_h) / 2.0;
+        // 大图按步长抽样绘制，避免每帧提交过多矩形
+        let stride = (((width * height) as f32 / 20_000.0).sqrt().ceil().max(1.0)) as usize;
+        let cell = scale * stride as f32;
+        let mut y = 0usize;
+        while y < height {
+            let mut x = 0usize;
+            while x < width {
+                let pixel = y * width + x;
+                if let Some((r, g, b)) = image_pixel_rgb(frame, image.format, pixel) {
+                    let color =
+                        cpui::Color::hex(((r as u32) << 16) | ((g as u32) << 8) | b as u32);
+                    p.rect(
+                        Rect::new(
+                            offset_x + x as f32 * scale,
+                            offset_y + y as f32 * scale,
+                            cell,
+                            cell,
+                        ),
+                        color,
+                    );
+                }
+                x += stride;
+            }
+            y += stride;
+        }
+    });
+}
+
+
+pub(crate) fn fmt_number(value: f32) -> String {
+    if value == 0.0 {
+        "0".to_string()
+    } else if value.abs() >= 1e-4 && value.abs() < 1e9 {
+        let text = format!("{value:.3}");
+        text.trim_end_matches('0').trim_end_matches('.').to_string()
+    } else {
+        format!("{value:.3e}")
+    }
+}

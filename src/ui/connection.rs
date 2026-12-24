@@ -1,0 +1,394 @@
+use cpui::Ui;
+
+use crate::app::HidPanel;
+use crate::session::{EntryKind, Kind, Session, Status, format_hex_inline};
+use crate::transport::{
+    FlowKind, ParityKind, PortEntry, StopBitsKind, WakeSlot, list_hid_devices, list_ports,
+    parse_hex_u16,
+};
+
+pub(crate) fn refresh_hid(hid: &mut HidPanel) {
+    hid.loaded = true;
+    match list_hid_devices() {
+        Ok(devices) => {
+            hid.devices = devices;
+            hid.error = None;
+        }
+        Err(e) => {
+            hid.devices.clear();
+            hid.error = Some(e);
+        }
+    }
+}
+
+pub(crate) fn filtered_hid_indices(hid: &HidPanel) -> Vec<usize> {
+    let vid = parse_hex_u16(&hid.vid_filter);
+    let pid = parse_hex_u16(&hid.pid_filter);
+    if (!hid.vid_filter.trim().is_empty() && vid.is_none())
+        || (!hid.pid_filter.trim().is_empty() && pid.is_none())
+    {
+        return Vec::new();
+    }
+    hid.devices
+        .iter()
+        .enumerate()
+        .filter(|(_, d)| {
+            (hid.show_all || !d.system)
+                && vid.is_none_or(|v| d.info.vendor_id() == v)
+                && pid.is_none_or(|p| d.info.product_id() == p)
+        })
+        .map(|(i, _)| i)
+        .collect()
+}
+
+pub(crate) fn connection_ui(
+    ui: &mut Ui<'_>,
+    session: &mut Session,
+    ports: &mut Vec<PortEntry>,
+    hid: &mut HidPanel,
+    wake: &WakeSlot,
+) {
+    let open = session.is_open();
+    let previous_kind = session.kind;
+    ui.column().w_fill().gap(6.0).children(|ui| {
+        ui.row()
+            .w_fill()
+            .gap(8.0)
+            .items_center()
+            .flex_wrap()
+            .children(|ui| {
+                let changed = ui.segmented(&mut session.kind).children(|group| {
+                    group.item(Kind::Com, "COM 串口");
+                    group.item(Kind::Hid, "USB HID");
+                });
+                if changed && open {
+                    session.kind = previous_kind;
+                }
+                match session.kind {
+                    Kind::Com => com_controls(ui, session, ports, open, wake),
+                    Kind::Hid => hid_controls(ui, session, hid, open, wake),
+                }
+                ui.checkbox(&mut session.auto_reconnect, "自动重连")
+                    .tooltip("连接意外断开后每 2 秒自动尝试重新打开");
+            });
+        if session.kind == Kind::Hid {
+            hid_extra_controls(ui, session);
+        }
+    });
+}
+
+pub(crate) fn com_controls(
+    ui: &mut Ui<'_>,
+    session: &mut Session,
+    ports: &mut Vec<PortEntry>,
+    open: bool,
+    wake: &WakeSlot,
+) {
+    let danger = ui.theme().danger;
+    ui.text("串口").text_sm().muted();
+    if ports.is_empty() {
+        ui.text("未发现串口").text_sm().text_color(danger);
+    } else {
+        let options: Vec<(usize, String)> = ports
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (i, p.label.clone()))
+            .collect();
+        let mut selected = ports
+            .iter()
+            .position(|p| p.name == session.com.port_name)
+            .unwrap_or(usize::MAX);
+        if selected == usize::MAX {
+            selected = 0;
+            session.com.port_name = ports[0].name.clone();
+        }
+        if ui
+            .select(&mut selected, &options)
+            .disabled(open)
+            .w(210)
+            .changed()
+        {
+            if let Some(entry) = ports.get(selected) {
+                session.com.port_name = entry.name.clone();
+            }
+        }
+    }
+    if ui.button("刷新").small().clicked() {
+        *ports = list_ports();
+    }
+
+    ui.number_input(&mut session.com.baud, 1..=4_000_000)
+        .w(86)
+        .disabled(open)
+        .tooltip("波特率");
+    const PRESETS: [u32; 7] = [9600, 19200, 38400, 57600, 115200, 230400, 921600];
+    let mut preset_idx: i32 = PRESETS
+        .iter()
+        .position(|b| *b == session.com.baud)
+        .map(|i| i as i32 + 1)
+        .unwrap_or(0);
+    let preset_opts: Vec<(i32, String)> = std::iter::once((0, "常用波特率".to_string()))
+        .chain(
+            PRESETS
+                .iter()
+                .enumerate()
+                .map(|(i, b)| (i as i32 + 1, b.to_string())),
+        )
+        .collect();
+    if ui
+        .select(&mut preset_idx, &preset_opts)
+        .disabled(open)
+        .w(100)
+        .changed()
+        && preset_idx > 0
+    {
+        session.com.baud = PRESETS[(preset_idx - 1) as usize];
+    }
+
+    let data_bits_opts = [(5u8, "5"), (6, "6"), (7, "7"), (8, "8")];
+    ui.select(&mut session.com.data_bits, &data_bits_opts)
+        .disabled(open)
+        .w(56)
+        .tooltip("数据位");
+    let parity_opts = [
+        (ParityKind::None, "无校验"),
+        (ParityKind::Odd, "奇校验"),
+        (ParityKind::Even, "偶校验"),
+    ];
+    ui.select(&mut session.com.parity, &parity_opts)
+        .disabled(open)
+        .w(100)
+        .tooltip("校验位");
+    let stop_opts = [(StopBitsKind::One, "1 停止位"), (StopBitsKind::Two, "2 停止位")];
+    ui.select(&mut session.com.stop_bits, &stop_opts)
+        .disabled(open)
+        .w(110)
+        .tooltip("停止位");
+    let flow_opts = [
+        (FlowKind::None, "无流控"),
+        (FlowKind::RtsCts, "RTS/CTS"),
+        (FlowKind::XonXoff, "XON/XOFF"),
+    ];
+    ui.select(&mut session.com.flow, &flow_opts)
+        .disabled(open)
+        .w(104)
+        .tooltip("流控");
+
+    if ui.switch(&mut session.com.dtr, "DTR").changed() {
+        let value = session.com.dtr;
+        if session.is_open() {
+            session.set_dtr(value);
+        }
+    }
+    if ui.switch(&mut session.com.rts, "RTS").changed() {
+        let value = session.com.rts;
+        if session.is_open() {
+            session.set_rts(value);
+        }
+    }
+
+    let button = ui
+        .button(if open { "关闭" } else { "打开" })
+        .when(open, |b| b.danger())
+        .when(!open, |b| b.primary());
+    if button.clicked() {
+        if open {
+            session.close();
+        } else {
+            session.open_com(wake);
+        }
+    }
+}
+
+pub(crate) fn hid_controls(
+    ui: &mut Ui<'_>,
+    session: &mut Session,
+    hid: &mut HidPanel,
+    open: bool,
+    wake: &WakeSlot,
+) {
+    if !hid.loaded {
+        refresh_hid(hid);
+    }
+    let danger = ui.theme().danger;
+    ui.text("VID").text_sm().muted();
+    ui.text_input(&mut hid.vid_filter)
+        .placeholder("1234")
+        .w(78)
+        .mono()
+        .clearable()
+        .disabled(open);
+    ui.text("PID").text_sm().muted();
+    ui.text_input(&mut hid.pid_filter)
+        .placeholder("5678")
+        .w(78)
+        .mono()
+        .clearable()
+        .disabled(open);
+    ui.switch(&mut hid.show_all, "显示系统设备").disabled(open);
+    if ui.button("刷新").small().disabled(open).clicked() {
+        refresh_hid(hid);
+    }
+
+    if let Some(err) = &hid.error {
+        ui.text(err).text_sm().text_color(danger);
+    }
+    let indices = filtered_hid_indices(hid);
+    if indices.is_empty() {
+        ui.text("未发现匹配的 HID 设备").text_sm().muted();
+    } else {
+        let options: Vec<(usize, String)> = indices
+            .iter()
+            .map(|&i| (i, hid.devices[i].label.clone()))
+            .collect();
+        let mut selected = indices
+            .iter()
+            .copied()
+            .find(|&i| hid.devices[i].path_key == session.hid.device_path)
+            .unwrap_or(usize::MAX);
+        if selected == usize::MAX {
+            selected = indices[0];
+            session.hid.device_path = hid.devices[selected].path_key.clone();
+            session.hid_info = None;
+        }
+        if ui.select(&mut selected, &options).disabled(open).w(360).changed() {
+            if let Some(entry) = hid.devices.get(selected) {
+                if entry.path_key != session.hid.device_path {
+                    session.hid.device_path = entry.path_key.clone();
+                    session.hid_info = None;
+                }
+            }
+        }
+    }
+
+    let button = ui
+        .button(if open { "关闭" } else { "打开" })
+        .when(open, |b| b.danger())
+        .when(!open, |b| b.primary());
+    if button.clicked() {
+        if open {
+            session.close();
+        } else {
+            let entry = hid
+                .devices
+                .iter()
+                .find(|d| d.path_key == session.hid.device_path)
+                .cloned();
+            match entry {
+                Some(entry) => session.open_hid(&entry, wake),
+                None => {
+                    let message = "请选择 HID 设备".to_string();
+                    session.last_error = Some(message.clone());
+                    session.toast = Some(message.clone());
+                    session.status = Status::Error(message.clone());
+                    session.push_note(message, EntryKind::Error);
+                }
+            }
+        }
+    }
+}
+
+pub(crate) fn hid_extra_controls(ui: &mut Ui<'_>, session: &mut Session) {
+    let open = session.is_open();
+    let mut display_dirty = false;
+    ui.row()
+        .w_fill()
+        .gap(8.0)
+        .items_center()
+        .flex_wrap()
+        .children(|ui| {
+            match session.hid_info.clone() {
+                Some(info) => {
+                    if info.numbered {
+                        let mut ids = info.output_ids();
+                        for id in info.input_ids() {
+                            if !ids.contains(&id) {
+                                ids.push(id);
+                            }
+                        }
+                        ids.sort_unstable();
+                        ui.text("报告 ID").text_sm().muted();
+                        if ids.is_empty() {
+                            ui.text("无").text_sm().muted();
+                        } else {
+                            if !ids.contains(&session.hid.report_id) {
+                                session.hid.report_id = ids[0];
+                            }
+                            let options: Vec<(u8, String)> = ids
+                                .iter()
+                                .map(|&id| (id, format!("报告 ID {id}")))
+                                .collect();
+                            ui.select(&mut session.hid.report_id, &options)
+                                .w(128)
+                                .disabled(open);
+                        }
+                    } else {
+                        ui.text("报告 ID：无编号（0）").text_sm().muted();
+                        session.hid.report_id = 0;
+                    }
+                    ui.text(format!("报告布局: {}", info.summary()))
+                        .text_sm()
+                        .muted();
+                }
+                None => {
+                    ui.text("报告 ID").text_sm().muted();
+                    ui.number_input(&mut session.hid.report_id, 0..=255)
+                        .w(68)
+                        .disabled(open)
+                        .tooltip("输出报告首字节（默认 1）；设备无编号报告时填 0");
+                    ui.text("输出长度").text_sm().muted();
+                    ui.number_input(&mut session.hid.output_len_override, 0..=4096)
+                        .w(68)
+                        .disabled(open)
+                        .tooltip("描述符解析失败时手动指定输出报告总字节数（含报告 ID），0=交给系统");
+                }
+            }
+            if ui
+                .switch(&mut session.hid.trim_padding, "裁剪尾部填充")
+                .tooltip("HID ASCII 显示：遇到 0x00 截断并去掉尾部 0xFF；HEX 保留原始长度")
+                .changed()
+            {
+                display_dirty = true;
+            }
+            ui.vertical_separator();
+            ui.text("Feature").text_sm().muted();
+            ui.text_input(&mut session.feature_write)
+                .w(150)
+                .mono()
+                .placeholder("写入 HEX")
+                .disabled(!open);
+            if ui
+                .button("读")
+                .small()
+                .disabled(!open)
+                .tooltip("读取当前报告 ID 的 Feature 报告")
+                .clicked()
+            {
+                session.read_feature_report();
+            }
+            if ui
+                .button("写")
+                .small()
+                .disabled(!open)
+                .tooltip("把左侧 HEX 写入当前报告 ID 的 Feature 报告")
+                .clicked()
+            {
+                session.write_feature_report();
+            }
+            if let Some((report_id, data)) = &session.feature_last {
+                ui.text(format!(
+                    "上次读取 Feature({report_id}): {}",
+                    format_hex_inline(data)
+                ))
+                .text_sm()
+                .muted()
+                .truncate();
+            }
+        });
+    if display_dirty {
+        session.rebuild_rows();
+        if session.numeric_viz() {
+            session.rebuild_wave_from_log();
+        }
+    }
+}

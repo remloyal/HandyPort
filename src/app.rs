@@ -1,23 +1,25 @@
 //! 应用界面：会话标签栏、连接栏、接收/波形区、发送区与多会话管理。
 
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::Local;
-use cpui::{Appearance, Color, FileDialog, Font, Key, Rect, Shortcut, Sizing, Theme, Ui};
+use cpui::{Appearance, Key, Shortcut, Ui};
 
 use crate::session::{
-    CustomRule, DEFAULT_TIME_FORMAT, EncodingKind, EntryKind, ImageFormat, Kind, LineEnding,
-    Protocol, Session, Status, TIME_FORMAT_PRESETS, VizMode, format_hex_inline, format_timestamp,
-    image_pixel_rgb, is_valid_time_format,
+    DEFAULT_TIME_FORMAT, EntryKind, Kind, Protocol, Session, Status, TIME_FORMAT_PRESETS, VizMode,
+    format_timestamp, is_valid_time_format,
 };
-use crate::spectrum::magnitude_spectrum;
 use crate::share::LogShare;
-use crate::storage::{Config, SendHistory, load_commands, save_commands};
-use crate::transport::{
-    FlowKind, HidEntry, ParityKind, PortEntry, StopBitsKind, WakeSlot, list_hid_devices, list_ports,
-    parse_hex_u16,
+use crate::storage::{
+    AppState, Config, SendHistory, load_commands, load_state, save_commands, save_state,
 };
+use crate::transport::{HidEntry, PortEntry, WakeSlot, list_ports};
+use crate::ui::connection::{connection_ui, refresh_hid};
+use crate::ui::log::{log_ui, receive_toolbar_ui};
+use crate::ui::selection_background;
+use crate::ui::send::{custom_ui, modbus_ui, send_ui};
+use crate::ui::viz::{curve_ui, image_ui, spectrum_ui, values_ui};
 
 pub struct HidPanel {
     pub loaded: bool,
@@ -50,6 +52,10 @@ pub struct App {
     hid: HidPanel,
     wake: WakeSlot,
     pending_save: Option<usize>,
+    pending_send_file: Option<usize>,
+    pending_export_csv: Option<usize>,
+    pending_export_image: Option<usize>,
+    pending_import: Option<usize>,
     share: Option<LogShare>,
     send_history: SendHistory,
     upload_url: String,
@@ -59,6 +65,10 @@ pub struct App {
     send_collapsed: bool,
     fullscreen: bool,
     titlebar_dark: Option<bool>,
+    persist_snapshot: String,
+    persist_dirty: Option<Instant>,
+    next_port_scan: Option<Instant>,
+    next_hid_scan: Option<Instant>,
 }
 
 fn appearance_from_choice(choice: u8) -> Appearance {
@@ -216,15 +226,6 @@ fn apply_windows_titlebar(ui: &Ui<'_>, dark: bool) {
 #[cfg(not(windows))]
 fn apply_windows_titlebar(_ui: &Ui<'_>, _dark: bool) {}
 
-/// 列表选中行背景：在明暗主题下都带明显的强调色。
-fn selection_background(theme: &Theme) -> Color {
-    if theme.is_dark() {
-        theme.background.mix(theme.accent, 0.45)
-    } else {
-        theme.background.mix(theme.accent, 0.32)
-    }
-}
-
 impl Default for App {
     fn default() -> Self {
         let config = Config::load();
@@ -233,32 +234,57 @@ impl Default for App {
             "system" => 2,
             _ => 0,
         };
+        let time_format = if is_valid_time_format(&config.timestamp_format) {
+            config.timestamp_format.trim().to_string()
+        } else {
+            DEFAULT_TIME_FORMAT.to_string()
+        };
         let mut app = Self {
             sessions: Vec::new(),
             active: 1,
-            next_seq: 2,
+            next_seq: 1,
             ports: Vec::new(),
             ports_loaded: false,
             hid: HidPanel::default(),
             wake: Arc::new(Mutex::new(None)),
             pending_save: None,
+            pending_send_file: None,
+            pending_export_csv: None,
+            pending_export_image: None,
+            pending_import: None,
             share: None,
             send_history: SendHistory::load(),
             upload_url: config.upload_url,
             appearance_choice,
-            time_format: if is_valid_time_format(&config.timestamp_format) {
-                config.timestamp_format.trim().to_string()
-            } else {
-                DEFAULT_TIME_FORMAT.to_string()
-            },
+            time_format,
             commands: load_commands(),
             send_collapsed: false,
             fullscreen: false,
             titlebar_dark: None,
+            persist_snapshot: String::new(),
+            persist_dirty: None,
+            next_port_scan: None,
+            next_hid_scan: None,
         };
-        let mut first = Session::new(1, "会话 1".to_string());
-        first.time_format = app.time_format.clone();
-        app.sessions.push(first);
+        if let Some(state) = load_state() {
+            let count = state.sessions.len();
+            for (index, saved) in state.sessions.iter().enumerate() {
+                let mut session = Session::new(index + 1, saved.title.clone());
+                session.time_format = app.time_format.clone();
+                session.apply_state(saved);
+                app.sessions.push(session);
+            }
+            app.next_seq = count + 1;
+            let active_index = state.active_index.min(count.saturating_sub(1));
+            app.active = app.sessions[active_index].id;
+        } else {
+            let mut first = Session::new(1, "会话 1".to_string());
+            first.time_format = app.time_format.clone();
+            app.sessions.push(first);
+            app.next_seq = 2;
+            app.active = 1;
+        }
+        app.persist_snapshot = app.state_snapshot();
         app
     }
 }
@@ -290,6 +316,23 @@ impl App {
         session.time_format = self.effective_time_format();
         self.sessions.push(session);
         self.active = id;
+    }
+
+    fn app_state(&self) -> AppState {
+        AppState {
+            sessions: self.sessions.iter().map(Session::to_state).collect(),
+            active_index: self.active_index(),
+        }
+    }
+
+    fn state_snapshot(&self) -> String {
+        serde_json::to_string(&self.app_state()).unwrap_or_default()
+    }
+
+    fn flush_state(&mut self) {
+        let _ = save_state(&self.app_state());
+        self.persist_snapshot = self.state_snapshot();
+        self.persist_dirty = None;
     }
 
     fn effective_time_format(&self) -> String {
@@ -528,6 +571,10 @@ impl App {
         let upload_url = &mut self.upload_url;
         let commands = &self.commands;
         let send_collapsed = &mut self.send_collapsed;
+        let pending_send_file = &mut self.pending_send_file;
+        let pending_export_csv = &mut self.pending_export_csv;
+        let pending_export_image = &mut self.pending_export_image;
+        let pending_import = &mut self.pending_import;
         let session = &mut self.sessions[idx];
         let theme = ui.theme();
 
@@ -573,11 +620,11 @@ impl App {
             }
         }
         match session.viz {
-            VizMode::Off => log_ui(ui, session),
-            VizMode::Curve => curve_ui(ui, session),
+            VizMode::Off => log_ui(ui, session, pending_import),
+            VizMode::Curve => curve_ui(ui, session, pending_export_csv),
             VizMode::Values => values_ui(ui, session),
             VizMode::Spectrum => spectrum_ui(ui, session),
-            VizMode::Image => image_ui(ui, session),
+            VizMode::Image => image_ui(ui, session, pending_export_image),
         }
         receive_toolbar_ui(ui, session, pending_save, share, upload_url);
         if session.protocol == Protocol::Custom {
@@ -592,7 +639,7 @@ impl App {
                 }
             });
         } else {
-            send_ui(ui, session, history, commands);
+            send_ui(ui, session, history, commands, pending_send_file);
             if session.protocol == Protocol::ModbusRtu {
                 modbus_ui(ui, session);
             }
@@ -733,8 +780,24 @@ impl cpui::App for App {
         if let Ok(mut slot) = self.wake.lock() {
             *slot = Some(ui.waker());
         }
-        if !self.ports_loaded {
+        // 设备列表自动刷新：串口 2 秒，HID 5 秒（支持热插拔）
+        let scan_now = Instant::now();
+        if !self.ports_loaded || self.next_port_scan.is_none_or(|at| scan_now >= at) {
             self.refresh_ports();
+            self.next_port_scan = Some(scan_now + Duration::from_secs(2));
+        }
+        if self.hid.loaded && self.next_hid_scan.is_none_or(|at| scan_now >= at) {
+            refresh_hid(&mut self.hid);
+            self.next_hid_scan = Some(scan_now + Duration::from_secs(5));
+        }
+        let mut next_scan = self.next_port_scan;
+        if self.hid.loaded {
+            if let Some(hid_scan) = self.next_hid_scan {
+                next_scan = Some(next_scan.map_or(hid_scan, |port_scan| port_scan.min(hid_scan)));
+            }
+        }
+        if let Some(scan_at) = next_scan {
+            ui.request_repaint_after(scan_at.saturating_duration_since(scan_now));
         }
         self.pump_all();
         let time_format = self.effective_time_format();
@@ -742,6 +805,40 @@ impl cpui::App for App {
             if session.time_format != time_format {
                 session.time_format = time_format.clone();
                 session.rebuild_rows();
+            }
+        }
+        // 断线自动重连
+        let now = Instant::now();
+        let due: Vec<usize> = self
+            .sessions
+            .iter()
+            .enumerate()
+            .filter(|(_, session)| {
+                session.reconnect_at.is_some_and(|at| at <= now) && !session.is_open()
+            })
+            .map(|(index, _)| index)
+            .collect();
+        for index in due {
+            let wake = self.wake.clone();
+            let hid_devices = self.hid.devices.clone();
+            if let Some(session) = self.sessions.get_mut(index) {
+                session.reconnect_at = None;
+                session.push_note("尝试自动重连…", EntryKind::Note);
+                match session.kind {
+                    Kind::Com => session.open_com(&wake),
+                    Kind::Hid => match hid_devices
+                        .iter()
+                        .find(|d| d.path_key == session.hid.device_path)
+                    {
+                        Some(entry) => session.open_hid(entry, &wake),
+                        None => {
+                            session.push_note("自动重连失败：未找到 HID 设备", EntryKind::Error);
+                        }
+                    },
+                }
+                if !session.is_open() && session.auto_reconnect {
+                    session.schedule_reconnect();
+                }
             }
         }
         self.handle_shortcuts(ui);
@@ -765,6 +862,122 @@ impl cpui::App for App {
                             let message = format!("保存日志失败: {e}");
                             session.push_note(message.clone(), EntryKind::Error);
                             session.toast = Some(message);
+                        }
+                    }
+                }
+            }
+        }
+
+        // 发送文件对话框返回
+        let send_file_path = ui
+            .file_dialog_result("send_file")
+            .and_then(|paths| paths.first().cloned());
+        if let Some(path) = send_file_path {
+            if let Some(id) = self.pending_send_file.take() {
+                if let Some(session) = self.sessions.iter_mut().find(|s| s.id == id) {
+                    let name = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "文件".to_string());
+                    match std::fs::read(&path) {
+                        Ok(data) => match session.queue_file(&name, data) {
+                            Ok(count) => {
+                                session.toast = Some(format!("开始发送 {name}（{count} 包）"));
+                            }
+                            Err(e) => {
+                                session.last_error = Some(e.clone());
+                                session.toast = Some(e.clone());
+                                session.push_note(e, EntryKind::Error);
+                            }
+                        },
+                        Err(e) => {
+                            let message = format!("读取文件失败: {e}");
+                            session.last_error = Some(message.clone());
+                            session.toast = Some(message.clone());
+                            session.push_note(message, EntryKind::Error);
+                        }
+                    }
+                }
+            }
+        }
+
+        // 曲线 CSV 导出对话框返回
+        let csv_path = ui
+            .file_dialog_result("export_csv")
+            .and_then(|paths| paths.first().cloned());
+        if let Some(path) = csv_path {
+            if let Some(id) = self.pending_export_csv.take() {
+                if let Some(session) = self.sessions.iter_mut().find(|s| s.id == id) {
+                    let text = session.export_csv_text();
+                    match std::fs::write(&path, text.as_bytes()) {
+                        Ok(()) => {
+                            session.push_note(
+                                format!("曲线数据已导出: {}", path.display()),
+                                EntryKind::Note,
+                            );
+                            session.toast = Some("曲线数据已导出 CSV".to_string());
+                        }
+                        Err(e) => {
+                            let message = format!("导出 CSV 失败: {e}");
+                            session.last_error = Some(message.clone());
+                            session.toast = Some(message.clone());
+                            session.push_note(message, EntryKind::Error);
+                        }
+                    }
+                }
+            }
+        }
+
+        // 图像保存 BMP 对话框返回
+        let image_path = ui
+            .file_dialog_result("export_image")
+            .and_then(|paths| paths.first().cloned());
+        if let Some(path) = image_path {
+            if let Some(id) = self.pending_export_image.take() {
+                if let Some(session) = self.sessions.iter_mut().find(|s| s.id == id) {
+                    match session.save_image_bmp(&path) {
+                        Ok(()) => {
+                            session.push_note(
+                                format!("图像已保存: {}", path.display()),
+                                EntryKind::Note,
+                            );
+                            session.toast = Some("图像已保存为 BMP".to_string());
+                        }
+                        Err(e) => {
+                            session.last_error = Some(e.clone());
+                            session.toast = Some(e.clone());
+                            session.push_note(e, EntryKind::Error);
+                        }
+                    }
+                }
+            }
+        }
+
+        // 日志导入对话框返回
+        let import_path = ui
+            .file_dialog_result("import_log")
+            .and_then(|paths| paths.first().cloned());
+        if let Some(path) = import_path {
+            if let Some(id) = self.pending_import.take() {
+                if let Some(session) = self.sessions.iter_mut().find(|s| s.id == id) {
+                    match std::fs::read(&path) {
+                        Ok(bytes) => {
+                            let text = String::from_utf8_lossy(&bytes);
+                            let (total, rx) = session.import_log_text(&text);
+                            session.push_note(
+                                format!(
+                                    "已导入日志 {}：{total} 条（RX {rx} 条，已重新解析）",
+                                    path.display()
+                                ),
+                                EntryKind::Note,
+                            );
+                            session.toast = Some(format!("已导入 {total} 条日志"));
+                        }
+                        Err(e) => {
+                            let message = format!("读取日志文件失败: {e}");
+                            session.last_error = Some(message.clone());
+                            session.toast = Some(message.clone());
+                            session.push_note(message, EntryKind::Error);
                         }
                     }
                 }
@@ -820,12 +1033,25 @@ impl cpui::App for App {
             ui.toast(message);
         }
 
-        // 自动发送定时（所有会话，不限于当前标签页）
+        // 发送定时/队列（循环发送、批量发送、文件分块）
         let mut next_delay: Option<Duration> = None;
         let mut sent_now = false;
         for session in &mut self.sessions {
-            if let Some((delay, sent)) = session.loop_send_tick() {
-                sent_now |= sent;
+            for result in [
+                session.loop_send_tick(),
+                session.batch_tick(),
+                session.file_tick(),
+                session.modbus_poll_tick(),
+            ] {
+                if let Some((delay, sent)) = result {
+                    sent_now |= sent;
+                    next_delay = Some(match next_delay {
+                        Some(current) => current.min(delay),
+                        None => delay,
+                    });
+                }
+            }
+            if let Some(delay) = session.reconnect_delay() {
                 next_delay = Some(match next_delay {
                     Some(current) => current.min(delay),
                     None => delay,
@@ -838,1418 +1064,25 @@ impl cpui::App for App {
         if let Some(delay) = next_delay {
             ui.request_repaint_after(delay);
         }
-    }
-}
 
-fn refresh_hid(hid: &mut HidPanel) {
-    hid.loaded = true;
-    match list_hid_devices() {
-        Ok(devices) => {
-            hid.devices = devices;
-            hid.error = None;
+        // 会话配置持久化（500ms 防抖；关闭窗口时也会强制写入）
+        let snapshot = self.state_snapshot();
+        if snapshot != self.persist_snapshot {
+            self.persist_snapshot = snapshot;
+            self.persist_dirty = Some(Instant::now());
         }
-        Err(e) => {
-            hid.devices.clear();
-            hid.error = Some(e);
-        }
-    }
-}
-
-fn filtered_hid_indices(hid: &HidPanel) -> Vec<usize> {
-    let vid = parse_hex_u16(&hid.vid_filter);
-    let pid = parse_hex_u16(&hid.pid_filter);
-    if (!hid.vid_filter.trim().is_empty() && vid.is_none())
-        || (!hid.pid_filter.trim().is_empty() && pid.is_none())
-    {
-        return Vec::new();
-    }
-    hid.devices
-        .iter()
-        .enumerate()
-        .filter(|(_, d)| {
-            (hid.show_all || !d.system)
-                && vid.is_none_or(|v| d.info.vendor_id() == v)
-                && pid.is_none_or(|p| d.info.product_id() == p)
-        })
-        .map(|(i, _)| i)
-        .collect()
-}
-
-fn connection_ui(
-    ui: &mut Ui<'_>,
-    session: &mut Session,
-    ports: &mut Vec<PortEntry>,
-    hid: &mut HidPanel,
-    wake: &WakeSlot,
-) {
-    let open = session.is_open();
-    let previous_kind = session.kind;
-    ui.column().w_fill().gap(6.0).children(|ui| {
-        ui.row()
-            .w_fill()
-            .gap(8.0)
-            .items_center()
-            .flex_wrap()
-            .children(|ui| {
-                let changed = ui.segmented(&mut session.kind).children(|group| {
-                    group.item(Kind::Com, "COM 串口");
-                    group.item(Kind::Hid, "USB HID");
-                });
-                if changed && open {
-                    session.kind = previous_kind;
-                }
-                match session.kind {
-                    Kind::Com => com_controls(ui, session, ports, open, wake),
-                    Kind::Hid => hid_controls(ui, session, hid, open, wake),
-                }
-            });
-        if session.kind == Kind::Hid {
-            hid_extra_controls(ui, session);
-        }
-    });
-}
-
-fn com_controls(
-    ui: &mut Ui<'_>,
-    session: &mut Session,
-    ports: &mut Vec<PortEntry>,
-    open: bool,
-    wake: &WakeSlot,
-) {
-    let danger = ui.theme().danger;
-    ui.text("串口").text_sm().muted();
-    if ports.is_empty() {
-        ui.text("未发现串口").text_sm().text_color(danger);
-    } else {
-        let options: Vec<(usize, String)> = ports
-            .iter()
-            .enumerate()
-            .map(|(i, p)| (i, p.label.clone()))
-            .collect();
-        let mut selected = ports
-            .iter()
-            .position(|p| p.name == session.com.port_name)
-            .unwrap_or(usize::MAX);
-        if selected == usize::MAX {
-            selected = 0;
-            session.com.port_name = ports[0].name.clone();
-        }
-        if ui
-            .select(&mut selected, &options)
-            .disabled(open)
-            .w(210)
-            .changed()
-        {
-            if let Some(entry) = ports.get(selected) {
-                session.com.port_name = entry.name.clone();
-            }
-        }
-    }
-    if ui.button("刷新").small().clicked() {
-        *ports = list_ports();
-    }
-
-    ui.number_input(&mut session.com.baud, 1..=4_000_000)
-        .w(86)
-        .disabled(open)
-        .tooltip("波特率");
-    const PRESETS: [u32; 7] = [9600, 19200, 38400, 57600, 115200, 230400, 921600];
-    let mut preset_idx: i32 = PRESETS
-        .iter()
-        .position(|b| *b == session.com.baud)
-        .map(|i| i as i32 + 1)
-        .unwrap_or(0);
-    let preset_opts: Vec<(i32, String)> = std::iter::once((0, "常用波特率".to_string()))
-        .chain(
-            PRESETS
-                .iter()
-                .enumerate()
-                .map(|(i, b)| (i as i32 + 1, b.to_string())),
-        )
-        .collect();
-    if ui
-        .select(&mut preset_idx, &preset_opts)
-        .disabled(open)
-        .w(100)
-        .changed()
-        && preset_idx > 0
-    {
-        session.com.baud = PRESETS[(preset_idx - 1) as usize];
-    }
-
-    let data_bits_opts = [(5u8, "5"), (6, "6"), (7, "7"), (8, "8")];
-    ui.select(&mut session.com.data_bits, &data_bits_opts)
-        .disabled(open)
-        .w(56)
-        .tooltip("数据位");
-    let parity_opts = [
-        (ParityKind::None, "无校验"),
-        (ParityKind::Odd, "奇校验"),
-        (ParityKind::Even, "偶校验"),
-    ];
-    ui.select(&mut session.com.parity, &parity_opts)
-        .disabled(open)
-        .w(100)
-        .tooltip("校验位");
-    let stop_opts = [(StopBitsKind::One, "1 停止位"), (StopBitsKind::Two, "2 停止位")];
-    ui.select(&mut session.com.stop_bits, &stop_opts)
-        .disabled(open)
-        .w(110)
-        .tooltip("停止位");
-    let flow_opts = [
-        (FlowKind::None, "无流控"),
-        (FlowKind::RtsCts, "RTS/CTS"),
-        (FlowKind::XonXoff, "XON/XOFF"),
-    ];
-    ui.select(&mut session.com.flow, &flow_opts)
-        .disabled(open)
-        .w(104)
-        .tooltip("流控");
-
-    if ui.switch(&mut session.com.dtr, "DTR").changed() {
-        let value = session.com.dtr;
-        if session.is_open() {
-            session.set_dtr(value);
-        }
-    }
-    if ui.switch(&mut session.com.rts, "RTS").changed() {
-        let value = session.com.rts;
-        if session.is_open() {
-            session.set_rts(value);
-        }
-    }
-
-    let button = ui
-        .button(if open { "关闭" } else { "打开" })
-        .when(open, |b| b.danger())
-        .when(!open, |b| b.primary());
-    if button.clicked() {
-        if open {
-            session.close();
-        } else {
-            session.open_com(wake);
-        }
-    }
-}
-
-fn hid_controls(
-    ui: &mut Ui<'_>,
-    session: &mut Session,
-    hid: &mut HidPanel,
-    open: bool,
-    wake: &WakeSlot,
-) {
-    if !hid.loaded {
-        refresh_hid(hid);
-    }
-    let danger = ui.theme().danger;
-    ui.text("VID").text_sm().muted();
-    ui.text_input(&mut hid.vid_filter)
-        .placeholder("1234")
-        .w(78)
-        .mono()
-        .clearable()
-        .disabled(open);
-    ui.text("PID").text_sm().muted();
-    ui.text_input(&mut hid.pid_filter)
-        .placeholder("5678")
-        .w(78)
-        .mono()
-        .clearable()
-        .disabled(open);
-    ui.switch(&mut hid.show_all, "显示系统设备").disabled(open);
-    if ui.button("刷新").small().disabled(open).clicked() {
-        refresh_hid(hid);
-    }
-
-    if let Some(err) = &hid.error {
-        ui.text(err).text_sm().text_color(danger);
-    }
-    let indices = filtered_hid_indices(hid);
-    if indices.is_empty() {
-        ui.text("未发现匹配的 HID 设备").text_sm().muted();
-    } else {
-        let options: Vec<(usize, String)> = indices
-            .iter()
-            .map(|&i| (i, hid.devices[i].label.clone()))
-            .collect();
-        let mut selected = indices
-            .iter()
-            .copied()
-            .find(|&i| hid.devices[i].path_key == session.hid.device_path)
-            .unwrap_or(usize::MAX);
-        if selected == usize::MAX {
-            selected = indices[0];
-            session.hid.device_path = hid.devices[selected].path_key.clone();
-            session.hid_info = None;
-        }
-        if ui.select(&mut selected, &options).disabled(open).w(360).changed() {
-            if let Some(entry) = hid.devices.get(selected) {
-                if entry.path_key != session.hid.device_path {
-                    session.hid.device_path = entry.path_key.clone();
-                    session.hid_info = None;
-                }
-            }
-        }
-    }
-
-    let button = ui
-        .button(if open { "关闭" } else { "打开" })
-        .when(open, |b| b.danger())
-        .when(!open, |b| b.primary());
-    if button.clicked() {
-        if open {
-            session.close();
-        } else {
-            let entry = hid
-                .devices
-                .iter()
-                .find(|d| d.path_key == session.hid.device_path)
-                .cloned();
-            match entry {
-                Some(entry) => session.open_hid(&entry, wake),
-                None => {
-                    let message = "请选择 HID 设备".to_string();
-                    session.last_error = Some(message.clone());
-                    session.toast = Some(message.clone());
-                    session.status = Status::Error(message.clone());
-                    session.push_note(message, EntryKind::Error);
-                }
-            }
-        }
-    }
-}
-
-fn hid_extra_controls(ui: &mut Ui<'_>, session: &mut Session) {
-    let open = session.is_open();
-    let mut display_dirty = false;
-    ui.row()
-        .w_fill()
-        .gap(8.0)
-        .items_center()
-        .flex_wrap()
-        .children(|ui| {
-            match session.hid_info.clone() {
-                Some(info) => {
-                    if info.numbered {
-                        let mut ids = info.output_ids();
-                        for id in info.input_ids() {
-                            if !ids.contains(&id) {
-                                ids.push(id);
-                            }
-                        }
-                        ids.sort_unstable();
-                        ui.text("报告 ID").text_sm().muted();
-                        if ids.is_empty() {
-                            ui.text("无").text_sm().muted();
-                        } else {
-                            if !ids.contains(&session.hid.report_id) {
-                                session.hid.report_id = ids[0];
-                            }
-                            let options: Vec<(u8, String)> = ids
-                                .iter()
-                                .map(|&id| (id, format!("报告 ID {id}")))
-                                .collect();
-                            ui.select(&mut session.hid.report_id, &options)
-                                .w(128)
-                                .disabled(open);
-                        }
-                    } else {
-                        ui.text("报告 ID：无编号（0）").text_sm().muted();
-                        session.hid.report_id = 0;
-                    }
-                    ui.text(format!("报告布局: {}", info.summary()))
-                        .text_sm()
-                        .muted();
-                }
-                None => {
-                    ui.text("报告 ID").text_sm().muted();
-                    ui.number_input(&mut session.hid.report_id, 0..=255)
-                        .w(68)
-                        .disabled(open)
-                        .tooltip("输出报告首字节（默认 1）；设备无编号报告时填 0");
-                }
-            }
-            if ui
-                .switch(&mut session.hid.trim_padding, "裁剪尾部填充")
-                .tooltip("HID ASCII 显示：遇到 0x00 截断并去掉尾部 0xFF；HEX 保留原始长度")
-                .changed()
-            {
-                display_dirty = true;
-            }
-        });
-    if display_dirty {
-        session.rebuild_rows();
-        if session.numeric_viz() {
-            session.rebuild_wave_from_log();
-        }
-    }
-}
-
-fn receive_toolbar_ui(
-    ui: &mut Ui<'_>,
-    session: &mut Session,
-    pending_save: &mut Option<usize>,
-    share: &mut Option<LogShare>,
-    upload_url: &mut String,
-) {
-    let mut display_dirty = false;
-    let mut encoding_changed = false;
-    let previous_protocol = session.protocol;
-    ui.row()
-        .w_fill()
-        .gap(6.0)
-        .items_center()
-        .flex_wrap()
-        .children(|ui| {
-            if ui.segmented(&mut session.show_hex).children(|group| {
-                group.item(false, "ASCII");
-                group.item(true, "HEX");
-            }) {
-                display_dirty = true;
-            }
-            let encoding_opts = [(EncodingKind::Utf8, "UTF-8"), (EncodingKind::Gbk, "GBK")];
-            if ui
-                .select(&mut session.encoding, &encoding_opts)
-                .w(92)
-                .disabled(session.show_hex)
-                .tooltip("ASCII 显示与文本发送编码")
-                .changed()
-            {
-                display_dirty = true;
-                encoding_changed = true;
-            }
-            if ui.checkbox(&mut session.show_time, "时间戳").changed() {
-                display_dirty = true;
-            }
-            if ui.checkbox(&mut session.show_tx, "显示发送").changed() {
-                display_dirty = true;
-            }
-            ui.checkbox(&mut session.auto_scroll, "自动滚动")
-                .tooltip("自动滚屏；关闭则固定在当前位置（Alt+W 切换）");
-            ui.vertical_separator();
-            if ui.button("清空").small().tooltip("清空当前日志").clicked() {
-                session.clear_log();
-            }
-            let selected_count = session.selected_log_count();
-            if ui
-                .button("复制")
-                .small()
-                .disabled(selected_count == 0)
-                .tooltip("复制框选的日志行（鼠标悬停在日志区时 Ctrl+A 全选、Ctrl+C 复制）")
-                .clicked()
-            {
-                let text = session.copy_selected_text();
-                if !text.is_empty() {
-                    ui.copy_text(text.as_str());
-                    session.toast = Some(format!("已复制 {selected_count} 行"));
-                }
-            }
-            if ui
-                .button("保存")
-                .small()
-                .tooltip("保存当前日志到文件")
-                .clicked()
-            {
-                *pending_save = Some(session.id);
-                ui.show_file_dialog(
-                    "save_log",
-                    FileDialog::save_file()
-                        .filter("文本日志", &["txt", "log"])
-                        .file_name("serial_log.txt"),
-                );
-            }
-            if ui
-                .button("上传")
-                .small()
-                .tooltip("上传当前日志：配置了上传接口则 POST 到该接口，否则生成局域网链接（在“设置”中配置接口）")
-                .clicked()
-            {
-                upload_log(ui, session, share, upload_url);
-            }
-            ui.vertical_separator();
-            let protocol_opts = [
-                (Protocol::Raw, "原始数据"),
-                (Protocol::ModbusRtu, "Modbus RTU"),
-                (Protocol::Custom, "自定义解析"),
-            ];
-            if ui
-                .select(&mut session.protocol, &protocol_opts)
-                .w(140)
-                .tooltip("接收数据解析协议")
-                .changed()
-                && session.protocol != previous_protocol
-            {
-                session.reset_protocol();
-                if session.numeric_viz() {
-                    session.rebuild_wave_from_log();
-                }
-            }
-        });
-    if encoding_changed {
-        session.clear_custom_buffer();
-    }
-    if display_dirty {
-        session.rebuild_rows();
-        if session.numeric_viz() {
-            session.rebuild_wave_from_log();
-        }
-    }
-}
-
-fn custom_ui(ui: &mut Ui<'_>, session: &mut Session) {
-    let theme = ui.theme();
-    let mut separator_changed = false;
-    let mut apply = false;
-    ui.row()
-        .w_fill()
-        .gap(8.0)
-        .items_center()
-        .flex_wrap()
-        .children(|ui| {
-            ui.text("自定义解析").text_sm().muted();
-            ui.text("帧分隔符").text_sm().muted();
-            if ui
-                .text_input(&mut session.custom.frame_sep)
-                .mono()
-                .w(70)
-                .placeholder("\\n")
-                .tooltip("帧分隔符，支持 \\n \\r \\t \\0 \\xNN 转义；留空表示每次接收为一段")
-                .changed()
-            {
-                separator_changed = true;
-            }
-            ui.text("关键字").text_sm().muted();
-            ui.text_input(&mut session.custom.keywords)
-                .w(180)
-                .placeholder("过滤/高亮，逗号分隔")
-                .clearable();
-            ui.text("波形字段").text_sm().muted();
-            ui.text_input(&mut session.custom.plot_field)
-                .w(96)
-                .placeholder("首个数值")
-                .clearable();
-            if ui.button("应用规则").small().clicked() {
-                apply = true;
-            }
-            if let Some(err) = &session.custom_rules_error {
-                ui.text(err).text_sm().text_color(theme.danger);
-            }
-        });
-
-    let mut remove: Option<usize> = None;
-    for index in 0..session.custom.rules.len() {
-        ui.row()
-            .w_fill()
-            .gap(6.0)
-            .items_center()
-            .children(|ui| {
-                ui.text("字段名").text_sm().muted();
-                ui.text_input(&mut session.custom.rules[index].name)
-                    .w(96)
-                    .placeholder("名称");
-                ui.text("正则").text_sm().muted();
-                let submitted = ui
-                    .text_input(&mut session.custom.rules[index].pattern)
-                    .mono()
-                    .w(360)
-                    .placeholder("正则表达式，取第 1 个捕获组或整个匹配")
-                    .submitted();
-                if ui.button("删除").small().clicked() {
-                    remove = Some(index);
-                }
-                if submitted {
-                    apply = true;
-                }
-            });
-    }
-    ui.row()
-        .w_fill()
-        .gap(8.0)
-        .items_center()
-        .flex_wrap()
-        .children(|ui| {
-            if ui.button("+ 添加规则").small().clicked() {
-                session.custom.rules.push(CustomRule {
-                    name: format!("字段{}", session.custom.rules.len() + 1),
-                    pattern: String::new(),
-                });
-            }
-            ui.text("按分隔符切帧后逐条应用字段正则；关键字非空时只显示命中帧并高亮")
-                .text_sm()
-                .muted();
-        });
-    if let Some(index) = remove {
-        if index < session.custom.rules.len() {
-            session.custom.rules.remove(index);
-            apply = true;
-        }
-    }
-    if separator_changed {
-        session.clear_custom_buffer();
-    }
-    if apply {
-        session.apply_custom_rules();
-    }
-}
-
-fn upload_log(
-    ui: &mut Ui<'_>,
-    session: &mut Session,
-    share: &mut Option<LogShare>,
-    upload_url: &mut String,
-) {
-    let text = session.export_log_text();
-    if text.trim().is_empty() {
-        session.toast = Some("日志为空，无法上传".to_string());
-        return;
-    }
-    let endpoint = upload_url.trim().to_string();
-    if !endpoint.is_empty() {
-        *upload_url = endpoint.clone();
-        match crate::upload::post_file(
-            &endpoint,
-            "serial_log.txt",
-            text.as_bytes(),
-            "text/plain; charset=utf-8",
-        ) {
-            Ok(body) => {
-                let body = body.trim().to_string();
-                let summary = if body.is_empty() {
-                    "(空响应)".to_string()
-                } else {
-                    body.chars().take(300).collect::<String>()
-                };
-                let copied = if body.is_empty() {
-                    endpoint.clone()
-                } else {
-                    body.clone()
-                };
-                ui.copy_text(copied.as_str());
-                session.push_note(
-                    format!("日志已上传到 {endpoint}，响应: {summary}（已复制到剪贴板）"),
-                    EntryKind::Note,
-                );
-                session.toast = Some("日志已上传到接口，响应已复制到剪贴板".to_string());
-            }
-            Err(e) => {
-                session.last_error = Some(e.clone());
-                session.toast = Some(e.clone());
-                session.push_note(e, EntryKind::Error);
-            }
-        }
-        return;
-    }
-    if share.is_none() {
-        match LogShare::start() {
-            Ok(server) => *share = Some(server),
-            Err(e) => {
-                session.last_error = Some(e.clone());
-                session.toast = Some(e.clone());
-                session.push_note(e, EntryKind::Error);
-                return;
-            }
-        }
-    }
-    if let Some(server) = share.as_ref() {
-        let url = server.publish(text);
-        ui.copy_text(url.as_str());
-        session.push_note(
-            format!("日志已上传，链接已复制到剪贴板: {url}（同一局域网内其他电脑用浏览器打开）"),
-            EntryKind::Note,
-        );
-        session.toast = Some("日志已上传，链接已复制到剪贴板".to_string());
-    }
-}
-
-fn log_ui(ui: &mut Ui<'_>, session: &mut Session) {
-    let theme = ui.theme();
-    if session.rows.is_empty() {
-        session.log_hovered = false;
-        session.log_selecting = false;
-        ui.column()
-            .w_fill()
-            .h_fill()
-            .bordered()
-            .rounded_md()
-            .center()
-            .children(|ui| {
-                ui.text("暂无数据，打开设备后接收/发送内容会显示在这里").muted();
-            });
-        return;
-    }
-
-    // 行级框选：按下某行作为锚点，拖动经过的行更新终点；Shift+点击可扩展
-    let selection_range = session.selected_log_range();
-    let anchor_before = session.log_sel_anchor;
-    let pressed = ui.input().pressed;
-    let released = ui.input().released;
-    let shift = ui.input().shift;
-    let mut pressed_row: Option<u64> = None;
-    let mut hovered_row: Option<u64> = None;
-
-    let rows = &session.rows;
-    let auto_scroll = session.auto_scroll;
-    let selected_bg = selection_background(&theme);
-    let mut list = ui
-        .list(rows.len())
-        .estimated_row_height(22.0)
-        .h_fill()
-        .bordered()
-        .rounded_md();
-    if auto_scroll {
-        list = list.stick_to_end();
-    }
-    let list_response = list.row_key(|row| rows[row].id).show(|ui, row| {
-        let entry = &rows[row];
-        let selected = selection_range.is_some_and(|(lo, hi)| entry.id >= lo && entry.id <= hi);
-        let color = if entry.highlight {
-            theme.warning
-        } else if matches!(entry.kind, EntryKind::Rx | EntryKind::Tx) && looks_like_json(&entry.text)
-        {
-            theme.success
-        } else {
-            match entry.kind {
-                EntryKind::Rx => theme.foreground,
-                EntryKind::Tx => theme.accent,
-                EntryKind::Note => theme.muted_foreground,
-                EntryKind::Error => theme.danger,
-            }
-        };
-        let (_, response) = ui
-            .row()
-            .w_fill()
-            .gap(8.0)
-            .items_start()
-            .px(6.0)
-            .when(selected, |row| {
-                row.bg(selected_bg).border(1, theme.accent).rounded_sm()
-            })
-            .children_with_response(|ui| {
-                let number_color = if selected {
-                    theme.accent
-                } else {
-                    theme.muted_foreground
-                };
-                ui.text(format!("{}", row + 1))
-                    .mono()
-                    .text_sm()
-                    .text_color(number_color)
-                    .w(28.0);
-                ui.text(&entry.text)
-                    .mono()
-                    .text_sm()
-                    .text_color(color)
-                    .w_fill();
-            });
-        if response.hovered() {
-            hovered_row = Some(entry.id);
-            if pressed {
-                pressed_row = Some(entry.id);
-            }
-        }
-    });
-
-    // 鼠标只要在日志内容区域（含行下方空白区域）就允许 Ctrl+A / Ctrl+C
-    let pointer_inside_list = ui
-        .input()
-        .pointer
-        .is_some_and(|(x, y)| list_response.rect().contains(x, y));
-    session.log_hovered = hovered_row.is_some() || pointer_inside_list;
-    if let Some(id) = pressed_row {
-        if shift && anchor_before.is_some() {
-            session.log_sel_end = Some(id);
-        } else {
-            session.log_sel_anchor = Some(id);
-            session.log_sel_end = Some(id);
-        }
-        session.log_selecting = true;
-    }
-    if session.log_selecting {
-        if let Some(id) = hovered_row {
-            session.log_sel_end = Some(id);
-        }
-        if released {
-            session.log_selecting = false;
-        }
-    }
-}
-
-/// 判断日志内容是否像 JSON（去掉前缀后以 { 或 [ 开头且含双引号），用于高亮成绿色。
-fn looks_like_json(text: &str) -> bool {
-    let body = text
-        .split_once("  ")
-        .map(|(_, rest)| rest)
-        .unwrap_or(text)
-        .trim_start();
-    (body.starts_with('{') || body.starts_with('[')) && body.contains('"')
-}
-
-fn curve_ui(ui: &mut Ui<'_>, session: &mut Session) {
-    let theme = ui.theme();
-    ui.row()
-        .w_fill()
-        .gap(8.0)
-        .items_center()
-        .flex_wrap()
-        .children(|ui| {
-            ui.text("曲线绘图器").text_sm().muted();
-            if session.protocol == Protocol::Custom {
-                let field = if session.custom.plot_field.trim().is_empty() {
-                    "首个数值字段".to_string()
-                } else {
-                    session.custom.plot_field.trim().to_string()
-                };
-                ui.text(format!("取自自定义解析字段: {field}"))
-                    .text_sm()
-                    .muted();
+        if let Some(since) = self.persist_dirty {
+            let elapsed = since.elapsed();
+            if elapsed >= Duration::from_millis(500) {
+                self.flush_state();
             } else {
-                let presets = [
-                    (0u8, "所有数值"),
-                    (1, "电压 (V 后缀)"),
-                    (2, "电压 (关键字)"),
-                    (3, "自定义正则"),
-                ];
-                if ui
-                    .select(&mut session.wave_preset, &presets)
-                    .w(150)
-                    .tooltip("从接收日志文本中提取数值的规则")
-                    .changed()
-                {
-                    let preset = session.wave_preset;
-                    session.set_wave_preset(preset);
-                }
-                if session.wave_preset == 3 {
-                    let submitted = ui
-                        .text_input(&mut session.wave_pattern)
-                        .mono()
-                        .w(230)
-                        .placeholder("正则表达式，取第 1 个捕获组")
-                        .submitted();
-                    let apply = ui.button("应用").small().clicked();
-                    if submitted || apply {
-                        session.apply_wave_rule();
-                    }
-                }
-                if let Some(err) = &session.wave_rule_error {
-                    ui.text(err).text_sm().text_color(theme.danger);
-                }
+                ui.request_repaint_after(Duration::from_millis(500) - elapsed);
             }
-            if ui.button("清空").small().clicked() {
-                session.clear_numeric_data();
-            }
-            if let Some((min, max)) = session.wave.range() {
-                ui.text(format!(
-                    "样本 {}  最新 {}  最小 {}  最大 {}",
-                    session.wave.len(),
-                    fmt_number(session.wave.last().unwrap_or(0.0)),
-                    fmt_number(min),
-                    fmt_number(max)
-                ))
-                .text_sm()
-                .mono();
-            } else {
-                ui.text("等待数值样本…").text_sm().muted();
-            }
-        });
-
-    let wave = &session.wave;
-
-    ui.canvas(Sizing::FILL, Sizing::FILL).paint(|p| {
-        let (w, h) = p.size();
-        let theme = *p.theme();
-        p.rect(Rect::new(0.0, 0.0, w, h), theme.surface);
-        if w <= 2.0 || h <= 2.0 {
-            return;
-        }
-        for i in 1..4 {
-            let y = h * i as f32 / 4.0;
-            p.line((0.0, y), (w, y), 1.0, theme.border);
-        }
-        let samples = wave.samples();
-        if samples.len() < 2 {
-            return;
-        }
-        let Some((mut min, mut max)) = wave.range() else {
-            return;
-        };
-        if (max - min).abs() < f32::EPSILON {
-            min -= 1.0;
-            max += 1.0;
-        }
-        let padding = (max - min) * 0.1;
-        let (lo, hi) = (min - padding, max + padding);
-        let top = 8.0;
-        let plot_h = (h - 16.0).max(1.0);
-        let step_x = w / (samples.len() - 1) as f32;
-        let y_of = |value: f32| top + (1.0 - (value - lo) / (hi - lo)) * plot_h;
-        let mut previous: Option<(f32, f32)> = None;
-        for (index, &value) in samples.iter().enumerate() {
-            let point = (index as f32 * step_x, y_of(value));
-            if let Some(from) = previous {
-                p.line(from, point, 1.5, theme.accent);
-            }
-            previous = Some(point);
-        }
-        let font = Font::ui(11.0);
-        p.text(font, (8.0, 4.0), format!("{:.3}", hi), theme.muted_foreground);
-        p.text(font, (8.0, h - 16.0), format!("{:.3}", lo), theme.muted_foreground);
-    });
-}
-
-fn values_ui(ui: &mut Ui<'_>, session: &mut Session) {
-    let theme = ui.theme();
-    let mut cards: Vec<(String, String)> = Vec::new();
-    let from_custom = session.protocol == Protocol::Custom && !session.custom_last_fields.is_empty();
-    if from_custom {
-        cards = session.custom_last_fields.clone();
-    } else if let Some((min, max)) = session.wave.range() {
-        cards.push((
-            "最新值".to_string(),
-            fmt_number(session.wave.last().unwrap_or(0.0)),
-        ));
-        cards.push(("最小值".to_string(), fmt_number(min)));
-        cards.push(("最大值".to_string(), fmt_number(max)));
-        cards.push(("样本数".to_string(), session.wave.len().to_string()));
-    }
-    ui.row()
-        .w_fill()
-        .gap(8.0)
-        .items_center()
-        .flex_wrap()
-        .children(|ui| {
-            ui.text("数值显示").text_sm().muted();
-            if ui.button("清空").small().clicked() {
-                session.clear_numeric_data();
-            }
-            if from_custom {
-                ui.text("来自自定义解析字段").text_sm().muted();
-            } else {
-                ui.text("取波形数值样本（按当前协议/规则提取）")
-                    .text_sm()
-                    .muted();
-            }
-        });
-    if cards.is_empty() {
-        ui.column()
-            .w_fill()
-            .h_fill()
-            .center()
-            .bordered()
-            .rounded_md()
-            .children(|ui| {
-                ui.text("等待数值…").muted();
-            });
-        return;
-    }
-    ui.row()
-        .w_fill()
-        .gap(8.0)
-        .flex_wrap()
-        .items_start()
-        .children(|ui| {
-            for (name, value) in &cards {
-                ui.column()
-                    .min_w(130.0)
-                    .p(10.0)
-                    .gap(2.0)
-                    .bg_surface()
-                    .bordered()
-                    .rounded_md()
-                    .children(|ui| {
-                        ui.text(name).text_sm().muted();
-                        ui.text(value)
-                            .text_size(22.0)
-                            .mono()
-                            .text_color(theme.accent);
-                    });
-            }
-        });
-}
-
-fn spectrum_ui(ui: &mut Ui<'_>, session: &mut Session) {
-    let samples: Vec<f32> = session.wave.samples().iter().copied().collect();
-    let (bins, n) = magnitude_spectrum(&samples, 512);
-    let mut peak_bin: Option<usize> = None;
-    for (index, &magnitude) in bins.iter().enumerate().skip(1) {
-        if peak_bin.is_none_or(|best| magnitude > bins[best]) {
-            peak_bin = Some(index);
         }
     }
-    let sample_rate = session.sample_rate_hz;
-    ui.row()
-        .w_fill()
-        .gap(8.0)
-        .items_center()
-        .flex_wrap()
-        .children(|ui| {
-            ui.text("频谱图").text_sm().muted();
-            ui.text("采样率").text_sm().muted();
-            ui.number_input(&mut session.sample_rate_hz, 1..=1_000_000)
-                .w(86)
-                .tooltip("用于把频点换算成频率（Hz）");
-            ui.text("Hz").text_sm().muted();
-            if ui.button("清空").small().clicked() {
-                session.wave.clear();
-            }
-            if bins.len() < 2 {
-                ui.text("需要至少 4 个数值样本").text_sm().muted();
-            } else if let Some(bin) = peak_bin {
-                let hz = bin as f32 * sample_rate as f32 / n as f32;
-                ui.text(format!(
-                    "峰值 {:.1} Hz（频点 {}，N={}，样本 {}）",
-                    hz,
-                    bin,
-                    n,
-                    samples.len()
-                ))
-                .text_sm()
-                .mono();
-            }
-        });
 
-    ui.canvas(Sizing::FILL, Sizing::FILL).paint(|p| {
-        let (w, h) = p.size();
-        let theme = *p.theme();
-        p.rect(Rect::new(0.0, 0.0, w, h), theme.surface);
-        if w <= 2.0 || h <= 2.0 || bins.len() < 2 {
-            return;
-        }
-        for i in 1..4 {
-            let y = h * i as f32 / 4.0;
-            p.line((0.0, y), (w, y), 1.0, theme.border);
-        }
-        let max_mag = bins.iter().skip(1).copied().fold(0.0f32, f32::max);
-        if max_mag <= 0.0 {
-            p.text(Font::ui(12.0), (10.0, 10.0), "无信号", theme.muted_foreground);
-            return;
-        }
-        let count = bins.len() - 1;
-        let step_x = w / count.max(1) as f32;
-        let mut previous: Option<(f32, f32)> = None;
-        for index in 1..bins.len() {
-            let x = (index - 1) as f32 * step_x + step_x * 0.5;
-            let value = (bins[index] / max_mag).clamp(0.0, 1.0);
-            let y = h - 8.0 - value * (h - 24.0);
-            if let Some(from) = previous {
-                p.line(from, (x, y), 1.5, theme.accent);
-            }
-            previous = Some((x, y));
-        }
-        let font = Font::ui(11.0);
-        p.text(font, (8.0, h - 16.0), "0 Hz", theme.muted_foreground);
-        p.text(
-            font,
-            ((w - 80.0).max(0.0), h - 16.0),
-            format!("{:.1} Hz", sample_rate as f32 / 2.0),
-            theme.muted_foreground,
-        );
-    });
-}
-
-fn image_ui(ui: &mut Ui<'_>, session: &mut Session) {
-    let mut config_changed = false;
-    ui.row()
-        .w_fill()
-        .gap(8.0)
-        .items_center()
-        .flex_wrap()
-        .children(|ui| {
-            ui.text("图像调试").text_sm().muted();
-            ui.text("宽").text_sm().muted();
-            if ui
-                .number_input(&mut session.image.width, 1..=1024)
-                .w(70)
-                .no_steppers()
-                .changed()
-            {
-                config_changed = true;
-            }
-            ui.text("高").text_sm().muted();
-            if ui
-                .number_input(&mut session.image.height, 1..=1024)
-                .w(70)
-                .no_steppers()
-                .changed()
-            {
-                config_changed = true;
-            }
-            let formats = [
-                (ImageFormat::Gray8, "灰度 8bit"),
-                (ImageFormat::Rgb565, "RGB565"),
-                (ImageFormat::Rgb888, "RGB888"),
-            ];
-            if ui
-                .select(&mut session.image.format, &formats)
-                .w(112)
-                .tooltip("原始像素格式")
-                .changed()
-            {
-                config_changed = true;
-            }
-            if ui.button("清空").small().clicked() {
-                session.clear_image();
-            }
-            let frame_size = session.image.frame_size();
-            let has_frame = frame_size > 0 && session.image_frame.len() >= frame_size;
-            ui.text(format!(
-                "帧大小 {} B；已缓存 {} B；{}",
-                frame_size,
-                session.image_buf_len(),
-                if has_frame { "已显示一帧" } else { "等待完整帧" }
-            ))
-            .text_sm()
-            .muted();
-        });
-    if config_changed {
-        session.clear_image();
-    }
-
-    let frame = &session.image_frame;
-    let image = session.image.clone();
-    let frame_size = image.frame_size();
-    ui.canvas(Sizing::FILL, Sizing::FILL).paint(|p| {
-        let (w, h) = p.size();
-        let theme = *p.theme();
-        p.rect(Rect::new(0.0, 0.0, w, h), theme.surface);
-        if w <= 2.0
-            || h <= 2.0
-            || frame_size == 0
-            || frame.len() < frame_size
-            || image.width == 0
-            || image.height == 0
-        {
-            p.text(
-                Font::ui(12.0),
-                (10.0, 10.0),
-                "等待图像数据（按 宽 × 高 × 每像素字节数 接收原始帧）",
-                theme.muted_foreground,
-            );
-            return;
-        }
-        let width = image.width as usize;
-        let height = image.height as usize;
-        let scale = (w / width as f32).min(h / height as f32).max(0.01);
-        let display_w = width as f32 * scale;
-        let display_h = height as f32 * scale;
-        let offset_x = (w - display_w) / 2.0;
-        let offset_y = (h - display_h) / 2.0;
-        // 大图按步长抽样绘制，避免每帧提交过多矩形
-        let stride = (((width * height) as f32 / 20_000.0).sqrt().ceil().max(1.0)) as usize;
-        let cell = scale * stride as f32;
-        let mut y = 0usize;
-        while y < height {
-            let mut x = 0usize;
-            while x < width {
-                let pixel = y * width + x;
-                if let Some((r, g, b)) = image_pixel_rgb(frame, image.format, pixel) {
-                    let color =
-                        cpui::Color::hex(((r as u32) << 16) | ((g as u32) << 8) | b as u32);
-                    p.rect(
-                        Rect::new(
-                            offset_x + x as f32 * scale,
-                            offset_y + y as f32 * scale,
-                            cell,
-                            cell,
-                        ),
-                        color,
-                    );
-                }
-                x += stride;
-            }
-            y += stride;
-        }
-    });
-}
-
-fn send_ui(
-    ui: &mut Ui<'_>,
-    session: &mut Session,
-    history: &mut SendHistory,
-    commands: &[(String, String)],
-) {
-    let open = session.is_open();
-    let theme = ui.theme();
-    ui.column()
-        .w_fill()
-        .bg_surface()
-        .bordered()
-        .rounded_md()
-        .p(6.0)
-        .gap(6.0)
-        .children(|ui| {
-            // 快捷命令 + 文本工具合并成一行
-            ui.row()
-                .w_fill()
-                .gap(6.0)
-                .items_center()
-                .flex_wrap()
-                .children(|ui| {
-                    ui.text("快捷").text_sm().muted();
-                    for (name, payload) in commands {
-                        if ui
-                            .button(name.as_str())
-                            .small()
-                            .tooltip(payload.as_str())
-                            .clicked()
-                        {
-                            session.send_text = payload.clone();
-                            if session.send_current() {
-                                let text = session.send_text.clone();
-                                history.record(&text);
-                                session.history_index = 0;
-                            }
-                        }
-                    }
-                    if ui
-                        .button("编辑")
-                        .small()
-                        .tooltip("编辑快捷命令列表")
-                        .clicked()
-                    {
-                        ui.open_dialog("commands");
-                    }
-                    ui.vertical_separator();
-                    ui.text("工具").text_sm().muted();
-                    if ui.button("HEX↔文本").small().tooltip("Alt+E：十六进制与文本互转").clicked() {
-                        session.toggle_hex_text();
-                    }
-                    if ui
-                        .button("时间戳")
-                        .small()
-                        .tooltip("Alt+D：Unix 时间戳↔本地时间")
-                        .clicked()
-                    {
-                        session.toggle_timestamp();
-                    }
-                    if ui
-                        .button("JSON")
-                        .small()
-                        .tooltip("F2：格式化发送框中的 JSON")
-                        .clicked()
-                    {
-                        session.format_json();
-                    }
-                    if ui
-                        .button("合并行")
-                        .small()
-                        .tooltip("F3：把发送框内容合并为一行")
-                        .clicked()
-                    {
-                        session.merge_lines();
-                    }
-                });
-            ui.row()
-                .w_fill()
-                .gap(8.0)
-                .items_center()
-                .children(|ui| {
-                    let submitted = ui
-                        .text_input(&mut session.send_text)
-                        .placeholder("输入发送内容，Enter 发送")
-                        .mono()
-                        .w_fill()
-                        .submitted();
-                    let clicked = ui.button("发送").primary().disabled(!open).clicked();
-                    if (clicked || submitted) && session.send_current() {
-                        let text = session.send_text.clone();
-                        history.record(&text);
-                        session.history_index = 0;
-                    }
-                });
-            ui.row()
-                .w_fill()
-                .gap(8.0)
-                .items_center()
-                .flex_wrap()
-                .children(|ui| {
-                    ui.checkbox(&mut session.send_hex, "HEX 发送");
-                    let endings = [
-                        (LineEnding::None, "无行尾"),
-                        (LineEnding::CrLf, "\\r\\n"),
-                        (LineEnding::Lf, "\\n"),
-                        (LineEnding::Cr, "\\r"),
-                    ];
-                    ui.select(&mut session.line_ending, &endings)
-                        .w(100)
-                        .tooltip("发送时追加的行尾");
-
-                    let entries = history.entries();
-                    let mut options: Vec<(usize, String)> = Vec::with_capacity(entries.len() + 1);
-                    options.push((0, "历史记录".to_string()));
-                    for (index, item) in entries.iter().enumerate() {
-                        let mut label = item.replace(['\r', '\n'], " ");
-                        if label.chars().count() > 48 {
-                            label = label.chars().take(45).collect::<String>() + "…";
-                        }
-                        options.push((index + 1, label));
-                    }
-                    let mut selected = session.history_index.min(options.len() - 1);
-                    if ui
-                        .select(&mut selected, &options)
-                        .w(160)
-                        .tooltip("所有会话共享，已保存到本地")
-                        .changed()
-                    {
-                        if selected > 0 {
-                            if let Some(text) = entries.get(selected - 1) {
-                                session.send_text = text.clone();
-                            }
-                        }
-                        session.history_index = selected;
-                    }
-
-                    ui.vertical_separator();
-                    // 循环发送：独立功能，单行时重复当前内容，多行批量时逐条轮发
-                    if ui
-                        .checkbox(&mut session.loop_send, "循环发送")
-                        .tooltip(if session.batch_mode {
-                            "按设定间隔在批量文本的各行之间循环发送"
-                        } else {
-                            "按设定间隔重复发送上方单行内容"
-                        })
-                        .changed()
-                    {
-                        session.reset_auto_timer();
-                        session.batch_index = 0;
-                    }
-                    if ui
-                        .number_input(&mut session.auto_interval_ms, 10..=600_000)
-                        .step(10)
-                        .w(78)
-                        .tooltip("循环发送间隔（毫秒）")
-                        .changed()
-                    {
-                        session.reset_auto_timer();
-                    }
-                    ui.text("ms").text_sm().muted();
-
-                    ui.vertical_separator();
-                    // 多行批量：独立功能，控制批量文本框与一次性批量发送
-                    if ui.checkbox(&mut session.batch_mode, "多行批量").changed() {
-                        session.reset_auto_timer();
-                        session.batch_index = 0;
-                    }
-
-                    if let Some(err) = &session.send_error {
-                        ui.text(err).text_sm().text_color(theme.danger);
-                    }
-                });
-            if session.batch_mode {
-                ui.column().w_fill().gap(6.0).children(|ui| {
-                    ui.textarea(&mut session.batch_text)
-                        .mono()
-                        .h(76.0)
-                        .w_fill()
-                        .placeholder("每行一条命令，空行忽略；HEX 模式下每行按十六进制解析");
-                    let line_count = session.batch_lines().len();
-                    ui.row()
-                        .w_fill()
-                        .gap(8.0)
-                        .items_center()
-                        .flex_wrap()
-                        .children(|ui| {
-                            if ui
-                                .button("批量发送")
-                                .primary()
-                                .disabled(!open || line_count == 0)
-                                .clicked()
-                            {
-                                match session.send_batch() {
-                                    Ok(count) => {
-                                        for line in session.batch_lines() {
-                                            history.record(&line);
-                                        }
-                                        session.history_index = 0;
-                                        session.toast = Some(format!("已批量发送 {count} 条"));
-                                    }
-                                    Err(e) => {
-                                        session.last_error = Some(e.clone());
-                                        session.send_error = Some(e.clone());
-                                        session.toast = Some(e);
-                                    }
-                                }
-                            }
-                            ui.text(format!(
-                                "共 {line_count} 条；点“批量发送”一次发完；开启“循环发送”后按间隔逐条轮发"
-                            ))
-                            .text_sm()
-                            .muted();
-                        });
-                });
-            }
-        });
-}
-
-fn modbus_ui(ui: &mut Ui<'_>, session: &mut Session) {
-    let theme = ui.theme();
-    let fc = session.modbus_build.fc;
-    ui.row()
-        .w_fill()
-        .gap(8.0)
-        .items_center()
-        .flex_wrap()
-        .children(|ui| {
-            ui.text("Modbus 组帧").text_sm().muted();
-            ui.text("从机").text_sm().muted();
-            ui.number_input(&mut session.modbus_build.addr, 1..=247)
-                .w(56)
-                .no_steppers();
-            let fc_opts = [
-                (3u8, "03 读保持寄存器"),
-                (4, "04 读输入寄存器"),
-                (6, "06 写单个寄存器"),
-                (0x10, "10 写多个寄存器"),
-            ];
-            ui.select(&mut session.modbus_build.fc, &fc_opts).w(185);
-            ui.text("起始").text_sm().muted();
-            ui.number_input(&mut session.modbus_build.start, 0..=65535)
-                .w(78)
-                .no_steppers();
-            match fc {
-                6 => {
-                    ui.text("写入值").text_sm().muted();
-                    ui.number_input(&mut session.modbus_build.quantity, 0..=65535)
-                        .w(78)
-                        .no_steppers();
-                }
-                0x10 => {
-                    ui.text_input(&mut session.modbus_build.values_text)
-                        .placeholder("写入值，逗号分隔，如 0x0001, 2")
-                        .w(200)
-                        .mono();
-                }
-                _ => {
-                    ui.text("数量").text_sm().muted();
-                    ui.number_input(&mut session.modbus_build.quantity, 1..=125)
-                        .w(64)
-                        .no_steppers();
-                }
-            }
-            if ui.button("生成并填入").small().clicked() {
-                match session.modbus_build.build() {
-                    Ok(bytes) => {
-                        session.send_text = format_hex_inline(&bytes);
-                        session.send_hex = true;
-                        session.send_error = None;
-                        session.modbus_build.error = None;
-                    }
-                    Err(e) => session.modbus_build.error = Some(e),
-                }
-            }
-            if let Some(err) = &session.modbus_build.error {
-                ui.text(err).text_sm().text_color(theme.danger);
-            }
-        });
-}
-
-fn fmt_number(value: f32) -> String {
-    if value == 0.0 {
-        "0".to_string()
-    } else if value.abs() >= 1e-4 && value.abs() < 1e9 {
-        let text = format!("{value:.3}");
-        text.trim_end_matches('0').trim_end_matches('.').to_string()
-    } else {
-        format!("{value:.3e}")
+    fn close_requested(&mut self, _window: cpui::Window) -> bool {
+        self.flush_state();
+        true
     }
 }

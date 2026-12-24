@@ -1,0 +1,392 @@
+use super::*;
+
+impl Session {
+    pub fn numeric_viz(&self) -> bool {
+        matches!(self.viz, VizMode::Curve | VizMode::Values | VizMode::Spectrum)
+    }
+
+    pub fn clear_numeric_data(&mut self) {
+        self.wave.clear();
+        self.custom_last_fields.clear();
+        self.channels.clear();
+    }
+
+    pub(crate) fn push_channel(&mut self, name: &str, value: f32) {
+        if let Some(channel) = self.channels.iter_mut().find(|c| c.name == name) {
+            if channel.samples.len() >= 512 {
+                channel.samples.pop_front();
+            }
+            channel.samples.push_back(value);
+        } else {
+            let mut samples = VecDeque::new();
+            samples.push_back(value);
+            self.channels.push(WaveChannel {
+                name: name.to_string(),
+                samples,
+            });
+        }
+    }
+
+    /// 导出当前曲线数据为 CSV 文本。
+    pub fn export_csv_text(&self) -> String {
+        let mut lines: Vec<String> = Vec::new();
+        if !self.channels.is_empty() {
+            let header: Vec<&str> = self
+                .channels
+                .iter()
+                .map(|c| c.name.as_str())
+                .collect();
+            lines.push(format!("sample,{}", header.join(",")));
+            let max_len = self
+                .channels
+                .iter()
+                .map(|c| c.samples.len())
+                .max()
+                .unwrap_or(0);
+            for index in 0..max_len {
+                let mut row = vec![index.to_string()];
+                for channel in &self.channels {
+                    let len = channel.samples.len();
+                    let value = if index < len {
+                        csv_number(channel.samples[index])
+                    } else {
+                        String::new()
+                    };
+                    row.push(value);
+                }
+                lines.push(row.join(","));
+            }
+        } else {
+            lines.push("sample,value".to_string());
+            for (index, value) in self.wave.samples().iter().enumerate() {
+                lines.push(format!("{index},{}", csv_number(*value)));
+            }
+        }
+        let mut out = lines.join("\r\n");
+        out.push_str("\r\n");
+        out
+    }
+
+    pub fn clear_image(&mut self) {
+        self.image_buf.clear();
+        self.image_frame.clear();
+    }
+
+    /// 导入已保存的日志文本：RX/TX 行还原为字节重新写入日志，RX 会按当前协议重新解析并进入可视化。
+    /// 返回 (导入的 RX/TX 条数, 其中 RX 条数)。
+    pub fn import_log_text(&mut self, text: &str) -> (usize, usize) {
+        let mut records: Vec<(String, String)> = Vec::new();
+        for line in text.lines() {
+            let line = line.trim_end_matches('\r');
+            if line.starts_with('[') {
+                if let Some(pos) = line.find("] ") {
+                    let rest = &line[pos + 2..];
+                    let (tag, body) = match rest.split_once("  ") {
+                        Some((tag, body)) => (tag.to_string(), body.to_string()),
+                        None => (rest.to_string(), String::new()),
+                    };
+                    records.push((tag, body));
+                    continue;
+                }
+            }
+            if let Some(last) = records.last_mut() {
+                if !last.1.is_empty() {
+                    last.1.push('\n');
+                }
+                last.1.push_str(line);
+            }
+        }
+        let mut total = 0usize;
+        let mut rx_count = 0usize;
+        for (tag, body) in records {
+            if tag.starts_with("RX") {
+                let bytes = parse_import_body(&body);
+                if !bytes.is_empty() {
+                    self.on_rx(bytes, parse_tag_id(&tag, "RX"));
+                    total += 1;
+                    rx_count += 1;
+                }
+            } else if tag.starts_with("TX") {
+                let bytes = parse_import_body(&body);
+                if !bytes.is_empty() {
+                    self.push_entry(EntryKind::Tx, bytes, parse_tag_id(&tag, "TX"));
+                    total += 1;
+                }
+            }
+        }
+        (total, rx_count)
+    }
+
+    /// 把当前图像帧保存为 24 位 BMP 文件。
+    pub fn save_image_bmp(&self, path: &std::path::Path) -> Result<(), String> {
+        let frame_size = self.image.frame_size();
+        if frame_size == 0 || self.image_frame.len() < frame_size {
+            return Err("没有完整图像帧".to_string());
+        }
+        let width = self.image.width as usize;
+        let height = self.image.height as usize;
+        let row_pad = (4 - (width * 3) % 4) % 4;
+        let row_size = width * 3 + row_pad;
+        let pixel_size = row_size * height;
+        let file_size = 54 + pixel_size;
+        let mut out = Vec::with_capacity(file_size);
+        out.extend_from_slice(b"BM");
+        out.extend_from_slice(&(file_size as u32).to_le_bytes());
+        out.extend_from_slice(&[0u8; 4]);
+        out.extend_from_slice(&54u32.to_le_bytes());
+        out.extend_from_slice(&40u32.to_le_bytes());
+        out.extend_from_slice(&(width as i32).to_le_bytes());
+        out.extend_from_slice(&(height as i32).to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&24u16.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&(pixel_size as u32).to_le_bytes());
+        out.extend_from_slice(&2835i32.to_le_bytes());
+        out.extend_from_slice(&2835i32.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        for y in (0..height).rev() {
+            for x in 0..width {
+                let (r, g, b) = image_pixel_rgb(
+                    &self.image_frame,
+                    self.image.format,
+                    y * width + x,
+                )
+                .unwrap_or((0, 0, 0));
+                out.push(b);
+                out.push(g);
+                out.push(r);
+            }
+            out.extend(std::iter::repeat_n(0u8, row_pad));
+        }
+        std::fs::write(path, out).map_err(|e| e.to_string())
+    }
+
+    pub fn image_buf_len(&self) -> usize {
+        self.image_buf.len()
+    }
+
+    pub(crate) fn image_feed(&mut self, bytes: &[u8]) {
+        let frame_size = self.image.frame_size();
+        if frame_size == 0 {
+            return;
+        }
+        self.image_buf.extend_from_slice(bytes);
+        while self.image_buf.len() >= frame_size {
+            let rest = self.image_buf.split_off(frame_size);
+            self.image_frame = std::mem::replace(&mut self.image_buf, rest);
+        }
+    }
+
+}
+
+impl Session {
+    pub fn reset_protocol(&mut self) {
+        self.modbus_rx.reset();
+        self.modbus_tx.reset();
+        self.last_modbus = None;
+        self.custom_buf.clear();
+    }
+
+    /// 清空自定义解析的未完成帧缓冲（切换分隔符或编码时调用）。
+    pub fn clear_custom_buffer(&mut self) {
+        self.custom_buf.clear();
+    }
+
+    /// 编译自定义字段规则；失败时保留旧规则并返回错误说明。
+    pub fn apply_custom_rules(&mut self) {
+        match compile_rules(&self.custom.rules) {
+            Ok(compiled) => {
+                self.custom_compiled = compiled;
+                self.custom_rules_error = None;
+                self.custom_buf.clear();
+                if self.numeric_viz() {
+                    self.rebuild_wave_from_log();
+                }
+            }
+            Err(e) => self.custom_rules_error = Some(e),
+        }
+    }
+
+    pub(crate) fn custom_feed(&mut self, data: Vec<u8>) {
+        self.custom_buf.extend_from_slice(&data);
+        let sep = decode_separator(&self.custom.frame_sep, self.encoding);
+        if sep.is_empty() {
+            let frame = std::mem::take(&mut self.custom_buf);
+            self.custom_frame(&frame);
+            return;
+        }
+        while let Some(pos) = find_subslice(&self.custom_buf, &sep) {
+            let frame: Vec<u8> = self.custom_buf[..pos].to_vec();
+            self.custom_buf.drain(..pos + sep.len());
+            self.custom_frame(&frame);
+        }
+        if self.custom_buf.len() > 16 * 1024 {
+            let frame = std::mem::take(&mut self.custom_buf);
+            self.custom_frame(&frame);
+        }
+    }
+
+    pub(crate) fn custom_frame(&mut self, frame_bytes: &[u8]) {
+        if frame_bytes.is_empty() {
+            return;
+        }
+        let text = decode_text(frame_bytes, self.encoding);
+        if text.trim().is_empty() {
+            return;
+        }
+        let keywords = parse_keywords(&self.custom.keywords);
+        let highlighted = if keywords.is_empty() {
+            false
+        } else {
+            let lower = text.to_lowercase();
+            let matched = keywords
+                .iter()
+                .any(|keyword| lower.contains(&keyword.to_lowercase()));
+            if !matched {
+                return;
+            }
+            true
+        };
+        let fields = extract_fields(&text, &self.custom_compiled);
+        let report_id = self.custom_report_id;
+        self.push_entry_ex(EntryKind::Rx, frame_bytes.to_vec(), report_id, highlighted);
+        if !fields.is_empty() {
+            let summary = fields
+                .iter()
+                .map(|(name, value)| format!("{name}={value}"))
+                .collect::<Vec<_>>()
+                .join("  ");
+            self.push_note(format!("解析: {summary}"), EntryKind::Note);
+            if self.numeric_viz() {
+                if let Some(value) = pick_plot_value(&fields, &self.custom.plot_field) {
+                    self.wave.push(value);
+                }
+                for (name, value) in &fields {
+                    if let Ok(parsed) = value.trim().parse::<f32>() {
+                        if parsed.is_finite() {
+                            self.push_channel(name, parsed);
+                        }
+                    }
+                }
+            }
+            self.custom_last_fields = fields;
+        }
+    }
+
+    /// 切换预设并应用；预设 3（自定义正则）只保留当前文本，等用户编辑后应用。
+    pub fn set_wave_preset(&mut self, preset: u8) {
+        self.wave_preset = preset;
+        if let Some(pattern) = WAVE_PATTERNS.get(preset as usize) {
+            self.wave_pattern = (*pattern).to_string();
+            self.apply_wave_rule();
+        }
+    }
+
+    /// 编译当前正则，并用日志里已有的接收数据重绘波形。
+    pub fn apply_wave_rule(&mut self) {
+        if self.protocol != Protocol::Raw {
+            // Modbus / 自定义解析模式的数值来自对应解析器，与波形正则无关
+            self.wave_rule_error = None;
+            self.rebuild_wave_from_log();
+            return;
+        }
+        match Regex::new(&self.wave_pattern) {
+            Ok(regex) => {
+                self.wave_regex = Some(regex);
+                self.wave_rule_error = None;
+                self.rebuild_wave_from_log();
+            }
+            Err(e) => {
+                self.wave_regex = None;
+                self.wave_rule_error = Some(format!("正则错误: {e}"));
+                self.wave.clear();
+                self.channels.clear();
+            }
+        }
+    }
+
+    /// 按当前规则从全部接收日志重建波形（用于开启波形、切换规则或编码后回填）。
+    pub fn rebuild_wave_from_log(&mut self) {
+        self.wave.clear();
+        self.channels.clear();
+        if self.protocol == Protocol::ModbusRtu {
+            let mut parser = ModbusParser::new(false);
+            let mut values = Vec::new();
+            for entry in &self.entries {
+                if entry.kind == EntryKind::Rx {
+                    for frame in parser.push(&entry.bytes) {
+                        values.extend(frame.values);
+                    }
+                }
+            }
+            for value in values {
+                self.wave.push(value);
+            }
+            return;
+        }
+        if self.protocol == Protocol::Custom {
+            let mut values = Vec::new();
+            let mut last_fields: Option<Vec<(String, String)>> = None;
+            let mut new_channels: Vec<WaveChannel> = Vec::new();
+            for entry in &self.entries {
+                if entry.kind != EntryKind::Rx {
+                    continue;
+                }
+                let text = decode_text(&entry.bytes, self.encoding);
+                let fields = extract_fields(&text, &self.custom_compiled);
+                if !fields.is_empty() {
+                    if let Some(value) = pick_plot_value(&fields, &self.custom.plot_field) {
+                        values.push(value);
+                    }
+                    for (name, value) in &fields {
+                        if let Ok(parsed) = value.trim().parse::<f32>() {
+                            if parsed.is_finite() {
+                                if let Some(channel) =
+                                    new_channels.iter_mut().find(|c| c.name == *name)
+                                {
+                                    if channel.samples.len() >= 512 {
+                                        channel.samples.pop_front();
+                                    }
+                                    channel.samples.push_back(parsed);
+                                } else {
+                                    let mut samples = VecDeque::new();
+                                    samples.push_back(parsed);
+                                    new_channels.push(WaveChannel {
+                                        name: name.clone(),
+                                        samples,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                    last_fields = Some(fields);
+                }
+            }
+            if last_fields.is_some() {
+                self.custom_last_fields = last_fields.unwrap_or_default();
+            }
+            self.channels = new_channels;
+            for value in values {
+                self.wave.push(value);
+            }
+            return;
+        }
+        let Some(regex) = self.wave_regex.clone() else {
+            return;
+        };
+        for entry in &self.entries {
+            if entry.kind != EntryKind::Rx {
+                continue;
+            }
+            let bytes = if self.kind == Kind::Hid && self.hid.trim_padding {
+                trim_hid_padding(&entry.bytes)
+            } else {
+                &entry.bytes
+            };
+            let text = decode_text(bytes, self.encoding);
+            push_wave_from_text(&mut self.wave, &regex, &text);
+        }
+    }
+
+}

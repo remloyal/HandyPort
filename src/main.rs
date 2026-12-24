@@ -3,10 +3,13 @@
 mod app;
 mod modbus;
 mod session;
+mod session_types;
 mod share;
 mod spectrum;
 mod storage;
+mod text_utils;
 mod transport;
+mod ui;
 mod upload;
 mod waveform;
 

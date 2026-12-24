@@ -1,0 +1,224 @@
+//! 会话配置、协议与日志行等数据类型。
+
+use std::collections::VecDeque;
+
+use serde::{Deserialize, Serialize};
+
+pub const MAX_ENTRIES: usize = 10_000;
+pub const MAX_LOG_BYTES: usize = 8 * 1024 * 1024;
+
+pub const WAVE_PATTERNS: [&str; 3] = [
+    r"-?\d+(?:\.\d+)?",
+    r"(-?\d+(?:\.\d+)?)\s*[Vv]",
+    r"(?i)(?:电压|voltage|volt)\s*[:：=]?\s*(-?\d+(?:\.\d+)?)",
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Kind {
+    Com,
+    Hid,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EncodingKind {
+    Utf8,
+    Gbk,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LineEnding {
+    None,
+    CrLf,
+    Lf,
+    Cr,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Protocol {
+    Raw,
+    ModbusRtu,
+    Custom,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum DisplayMode {
+    #[default]
+    Ascii,
+    Hex,
+    Both,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CustomRule {
+    pub name: String,
+    pub pattern: String,
+}
+
+/// 自定义解析配置：按分隔符拆帧，正则提取字段，关键字过滤/高亮，字段数值送入波形。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CustomConfig {
+    /// 帧分隔符文本，支持 `\n` `\r` `\t` `\0` `\\` `\xNN` 转义；留空表示每次接收为一段。
+    pub frame_sep: String,
+    /// 关键字过滤/高亮，逗号或空白分隔；非空时只显示包含任一关键字的帧。
+    pub keywords: String,
+    /// 送入波形的字段名；留空则取第一个能解析为数字的字段。
+    pub plot_field: String,
+    pub rules: Vec<CustomRule>,
+}
+
+impl Default for CustomConfig {
+    fn default() -> Self {
+        Self {
+            frame_sep: "\\n".to_string(),
+            keywords: String::new(),
+            plot_field: String::new(),
+            rules: vec![CustomRule {
+                name: "数值".to_string(),
+                pattern: r"-?\d+(?:\.\d+)?".to_string(),
+            }],
+        }
+    }
+}
+
+/// 数据可视化模式（对应纸飞机的数据可视化菜单）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum VizMode {
+    Off,
+    Curve,
+    Values,
+    Spectrum,
+    Image,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ImageFormat {
+    Gray8,
+    Rgb565,
+    Rgb565Be,
+    Rgb888,
+    Bgr888,
+}
+
+impl ImageFormat {
+    pub fn bytes_per_pixel(self) -> usize {
+        match self {
+            ImageFormat::Gray8 => 1,
+            ImageFormat::Rgb565 | ImageFormat::Rgb565Be => 2,
+            ImageFormat::Rgb888 | ImageFormat::Bgr888 => 3,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ImageConfig {
+    pub width: u32,
+    pub height: u32,
+    pub format: ImageFormat,
+}
+
+impl Default for ImageConfig {
+    fn default() -> Self {
+        Self {
+            width: 64,
+            height: 64,
+            format: ImageFormat::Gray8,
+        }
+    }
+}
+
+impl ImageConfig {
+    pub fn frame_size(&self) -> usize {
+        let pixels = (self.width as usize).saturating_mul(self.height as usize);
+        pixels.saturating_mul(self.format.bytes_per_pixel())
+    }
+}
+
+/// 取图像帧中指定像素的 RGB 值（灰度/RGB565 小端/RGB888）。
+pub fn image_pixel_rgb(frame: &[u8], format: ImageFormat, pixel: usize) -> Option<(u8, u8, u8)> {
+    match format {
+        ImageFormat::Gray8 => {
+            let g = *frame.get(pixel)?;
+            Some((g, g, g))
+        }
+        ImageFormat::Rgb565 | ImageFormat::Rgb565Be => {
+            let first = *frame.get(pixel * 2)? as u16;
+            let second = *frame.get(pixel * 2 + 1)? as u16;
+            let value = match format {
+                ImageFormat::Rgb565 => first | (second << 8),
+                _ => (first << 8) | second,
+            };
+            let r = ((value >> 11) & 0x1F) as u8;
+            let g = ((value >> 5) & 0x3F) as u8;
+            let b = (value & 0x1F) as u8;
+            Some(((r << 3) | (r >> 2), (g << 2) | (g >> 4), (b << 3) | (b >> 2)))
+        }
+        ImageFormat::Rgb888 => {
+            let base = pixel * 3;
+            Some((
+                *frame.get(base)?,
+                *frame.get(base + 1)?,
+                *frame.get(base + 2)?,
+            ))
+        }
+        ImageFormat::Bgr888 => {
+            let base = pixel * 3;
+            Some((
+                *frame.get(base + 2)?,
+                *frame.get(base + 1)?,
+                *frame.get(base)?,
+            ))
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChecksumKind {
+    Crc16,
+    Crc32,
+    Sum8,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EntryKind {
+    Rx,
+    Tx,
+    Note,
+    Error,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Status {
+    Closed,
+    Open(String),
+    Error(String),
+}
+
+pub struct LogEntry {
+    pub id: u64,
+    pub time_ms: i64,
+    /// 与上一条日志的时间差（毫秒）。
+    pub delta_ms: Option<i64>,
+    pub kind: EntryKind,
+    pub bytes: Vec<u8>,
+    pub note: String,
+    /// HID 编号报告的报告 ID（已从数据中剥离，单独标注）。
+    pub report_id: Option<u8>,
+    /// 是否命中自定义解析的关键字（日志中高亮显示）。
+    pub highlight: bool,
+}
+
+/// 显示行缓存，供虚拟列表直接渲染。
+pub struct LogRow {
+    pub id: u64,
+    pub text: String,
+    pub kind: EntryKind,
+    pub highlight: bool,
+}
+
+/// 自定义解析字段的数值序列（多通道曲线用）。
+pub struct WaveChannel {
+    pub name: String,
+    pub samples: VecDeque<f32>,
+}

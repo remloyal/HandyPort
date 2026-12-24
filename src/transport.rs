@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use cpui::Waker;
 use hidapi::{DeviceInfo, HidApi, HidDevice};
+use serde::{Deserialize, Serialize};
 use serialport::{DataBits, FlowControl, Parity, SerialPort, SerialPortType, StopBits};
 
 /// UI 线程每帧把最新的 Waker 放进槽里，后台线程通过它唤醒重绘。
@@ -22,27 +23,28 @@ pub fn wake_ui(slot: &WakeSlot) {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ParityKind {
     None,
     Odd,
     Even,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StopBitsKind {
     One,
     Two,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FlowKind {
     None,
     RtsCts,
     XonXoff,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ComConfig {
     pub port_name: String,
     pub baud: u32,
@@ -94,7 +96,8 @@ impl ComConfig {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
 pub struct HidConfig {
     /// 设备 path（字符串形式），用于在刷新后重新匹配设备。
     pub device_path: String,
@@ -102,6 +105,8 @@ pub struct HidConfig {
     pub report_id: u8,
     /// 接收的 ASCII 显示是否裁掉定长报告的尾部填充（0x00 视为字符串结束，并去掉尾部 0xFF）。
     pub trim_padding: bool,
+    /// 描述符解析失败时手动指定的输出报告总长度（含报告 ID）；0 = 交给系统。
+    pub output_len_override: u32,
 }
 
 impl Default for HidConfig {
@@ -110,6 +115,7 @@ impl Default for HidConfig {
             device_path: String::new(),
             report_id: 1,
             trim_padding: true,
+            output_len_override: 0,
         }
     }
 }
@@ -383,6 +389,8 @@ pub enum WorkerCmd {
     Write(Vec<u8>),
     SetDtr(bool),
     SetRts(bool),
+    GetFeature(u8),
+    SetFeature(u8, Vec<u8>),
     Stop,
 }
 
@@ -390,6 +398,10 @@ pub enum WorkerEvent {
     Data(Vec<u8>),
     /// 非致命错误（如写入失败、控制信号设置失败），连接仍保持。
     Notice(String),
+    /// 普通提示信息（如 Feature 报告操作结果）。
+    Info(String),
+    /// HID Feature 报告读取结果：(报告 ID, 原始字节)。
+    FeatureData(u8, Vec<u8>),
     /// 致命错误，随后会收到 Closed。
     Error(String),
     Closed,
@@ -441,6 +453,7 @@ pub fn spawn_com_worker(
                             wake_ui(&wake_slot);
                         }
                     }
+                    Ok(WorkerCmd::GetFeature(_)) | Ok(WorkerCmd::SetFeature(_, _)) => {}
                     Ok(WorkerCmd::Stop) => {
                         let _ = events.send(WorkerEvent::Closed);
                         wake_ui(&wake_slot);
@@ -495,6 +508,41 @@ pub fn spawn_hid_worker(
                     }
                     // HID 不支持 DTR/RTS，忽略。
                     Ok(WorkerCmd::SetDtr(_)) | Ok(WorkerCmd::SetRts(_)) => {}
+                    Ok(WorkerCmd::GetFeature(report_id)) => {
+                        let mut feature = vec![0u8; 4096];
+                        feature[0] = report_id;
+                        match device.get_feature_report(&mut feature) {
+                            Ok(n) => {
+                                let data = feature[..n.min(feature.len())].to_vec();
+                                let _ = events.send(WorkerEvent::FeatureData(report_id, data));
+                            }
+                            Err(e) => {
+                                let _ = events.send(WorkerEvent::Notice(format!(
+                                    "读取 Feature 报告失败: {e}"
+                                )));
+                            }
+                        }
+                        wake_ui(&wake_slot);
+                    }
+                    Ok(WorkerCmd::SetFeature(report_id, data)) => {
+                        let mut report = Vec::with_capacity(1 + data.len());
+                        report.push(report_id);
+                        report.extend_from_slice(&data);
+                        match device.send_feature_report(&report) {
+                            Ok(()) => {
+                                let _ = events.send(WorkerEvent::Info(format!(
+                                    "Feature 报告(ID {report_id})已写入 {} 字节",
+                                    data.len()
+                                )));
+                            }
+                            Err(e) => {
+                                let _ = events.send(WorkerEvent::Notice(format!(
+                                    "写入 Feature 报告失败: {e}"
+                                )));
+                            }
+                        }
+                        wake_ui(&wake_slot);
+                    }
                     Ok(WorkerCmd::Stop) => {
                         let _ = events.send(WorkerEvent::Closed);
                         wake_ui(&wake_slot);
