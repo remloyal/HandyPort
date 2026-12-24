@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
-use chrono::{Local, TimeZone};
+use chrono::{Local, TimeZone, Utc};
 use encoding_rs::GBK;
 use regex::Regex;
 
@@ -18,6 +18,39 @@ use crate::waveform::Waveform;
 
 const MAX_ENTRIES: usize = 10_000;
 const MAX_LOG_BYTES: usize = 8 * 1024 * 1024;
+
+/// 默认日志时间戳格式：年月日 时:分:秒.毫秒（本地时间）。
+pub const DEFAULT_TIME_FORMAT: &str = "%Y-%m-%d %H:%M:%S%.3f";
+/// 预设：(显示名, chrono 格式)。以字面 Z 结尾的格式按 UTC 时间输出。
+pub const TIME_FORMAT_PRESETS: [(&str, &str); 5] = [
+    ("YYYY-MM-DD HH:MM:SS.SSS", "%Y-%m-%d %H:%M:%S%.3f"),
+    ("YYYY-MM-DD HH:MM:SS", "%Y-%m-%d %H:%M:%S"),
+    ("YYYY-MM-DD", "%Y-%m-%d"),
+    ("YYYY-MM-DDTHH:MM:SS", "%Y-%m-%dT%H:%M:%S"),
+    ("YYYY-MM-DDTHH:MM:SSZ", "%Y-%m-%dT%H:%M:%SZ"),
+];
+
+pub fn is_valid_time_format(format: &str) -> bool {
+    let trimmed = format.trim();
+    !trimmed.is_empty()
+        && !chrono::format::StrftimeItems::new(trimmed)
+            .any(|item| matches!(item, chrono::format::Item::Error))
+}
+
+pub fn format_timestamp(timestamp_ms: i64, format: &str) -> String {
+    let fmt = if is_valid_time_format(format) {
+        format.trim()
+    } else {
+        DEFAULT_TIME_FORMAT
+    };
+    // 格式以字面 Z 结尾时表示 UTC（ISO 8601 的 ...Z 形式）
+    let utc = fmt.ends_with('Z');
+    match Local.timestamp_millis_opt(timestamp_ms).single() {
+        Some(dt) if utc => dt.with_timezone(&Utc).format(fmt).to_string(),
+        Some(dt) => dt.format(fmt).to_string(),
+        None => String::new(),
+    }
+}
 
 /// 波形数值提取预设（0=所有数值，1=电压 V 后缀，2=电压关键字，3=自定义正则）。
 pub const WAVE_PATTERNS: [&str; 3] = [
@@ -180,7 +213,7 @@ pub enum Status {
 
 pub struct LogEntry {
     pub id: u64,
-    pub time: String,
+    pub time_ms: i64,
     pub kind: EntryKind,
     pub bytes: Vec<u8>,
     pub note: String,
@@ -214,6 +247,8 @@ pub struct Session {
     pub show_hex: bool,
     pub encoding: EncodingKind,
     pub show_time: bool,
+    /// 日志时间戳格式（chrono strftime）。
+    pub time_format: String,
     pub show_tx: bool,
     pub auto_scroll: bool,
     pub protocol: Protocol,
@@ -297,6 +332,7 @@ impl Session {
             show_hex: false,
             encoding: EncodingKind::Utf8,
             show_time: true,
+            time_format: DEFAULT_TIME_FORMAT.to_string(),
             show_tx: true,
             auto_scroll: true,
             protocol: Protocol::Raw,
@@ -1159,7 +1195,7 @@ impl Session {
         let mut text = String::new();
         if self.show_time {
             text.push('[');
-            text.push_str(&entry.time);
+            text.push_str(&format_timestamp(entry.time_ms, &self.time_format));
             text.push_str("] ");
         }
         text.push_str(&tag);
@@ -1179,13 +1215,13 @@ impl Session {
         report_id: Option<u8>,
         highlight: bool,
     ) {
-        let time = now_stamp();
+        let time_ms = Local::now().timestamp_millis();
         let id = self.next_id;
         self.next_id += 1;
         self.total_log_bytes += bytes.len();
         let entry = LogEntry {
             id,
-            time,
+            time_ms,
             kind,
             bytes,
             note: String::new(),
@@ -1211,12 +1247,12 @@ impl Session {
 
     pub fn push_note(&mut self, note: impl Into<String>, kind: EntryKind) {
         let note = note.into();
-        let time = now_stamp();
+        let time_ms = Local::now().timestamp_millis();
         let id = self.next_id;
         self.next_id += 1;
         let entry = LogEntry {
             id,
-            time,
+            time_ms,
             kind,
             bytes: Vec::new(),
             note,
@@ -1249,10 +1285,6 @@ impl Session {
             }
         }
     }
-}
-
-fn now_stamp() -> String {
-    Local::now().format("%H:%M:%S%.3f").to_string()
 }
 
 /// 解析十六进制文本：容忍空白、逗号、分号和 `0x` 前缀。
@@ -1708,6 +1740,42 @@ mod tests {
         assert!(session.send_text.contains("2023-11-1"));
         session.toggle_timestamp();
         assert!(session.send_text.contains("1700000000"));
+    }
+
+    #[test]
+    fn timestamp_formatting_and_validation() {
+        let dt = Local
+            .with_ymd_and_hms(2026, 12, 24, 21, 30, 5)
+            .single()
+            .unwrap();
+        let ms = dt.timestamp_millis();
+        assert_eq!(
+            format_timestamp(ms, "%Y-%m-%d %H:%M:%S%.3f"),
+            "2026-12-24 21:30:05.000"
+        );
+        assert_eq!(format_timestamp(ms, "%H:%M:%S"), "21:30:05");
+        // ...Z 结尾按 UTC 输出
+        let utc_ms = Utc
+            .with_ymd_and_hms(2026, 12, 24, 13, 30, 5)
+            .single()
+            .unwrap()
+            .timestamp_millis();
+        assert_eq!(
+            format_timestamp(utc_ms, "%Y-%m-%dT%H:%M:%SZ"),
+            "2026-12-24T13:30:05Z"
+        );
+        assert!(is_valid_time_format("%Y-%m-%d %H:%M:%S%.3f"));
+        assert!(!is_valid_time_format("%Q"));
+        assert!(!is_valid_time_format("  "));
+        // 非法格式回退默认格式
+        assert_eq!(format_timestamp(ms, "%Q"), "2026-12-24 21:30:05.000");
+
+        let mut session = Session::new(1, "测试".to_string());
+        session.push_entry(EntryKind::Rx, b"x".to_vec(), None);
+        session.time_format = "%H:%M:%S".to_string();
+        session.rebuild_rows();
+        let text = &session.rows.back().unwrap().text;
+        assert_eq!(text.matches(':').count(), 2);
     }
 
     #[test]

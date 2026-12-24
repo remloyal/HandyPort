@@ -3,11 +3,13 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use chrono::Local;
 use cpui::{Appearance, Color, FileDialog, Font, Key, Rect, Shortcut, Sizing, Theme, Ui};
 
 use crate::session::{
-    CustomRule, EncodingKind, EntryKind, ImageFormat, Kind, LineEnding, Protocol, Session, Status,
-    VizMode, format_hex_inline, image_pixel_rgb,
+    CustomRule, DEFAULT_TIME_FORMAT, EncodingKind, EntryKind, ImageFormat, Kind, LineEnding,
+    Protocol, Session, Status, TIME_FORMAT_PRESETS, VizMode, format_hex_inline, format_timestamp,
+    image_pixel_rgb, is_valid_time_format,
 };
 use crate::spectrum::magnitude_spectrum;
 use crate::share::LogShare;
@@ -52,6 +54,7 @@ pub struct App {
     send_history: SendHistory,
     upload_url: String,
     appearance_choice: u8,
+    time_format: String,
     commands: Vec<(String, String)>,
     send_collapsed: bool,
     fullscreen: bool,
@@ -243,12 +246,19 @@ impl Default for App {
             send_history: SendHistory::load(),
             upload_url: config.upload_url,
             appearance_choice,
+            time_format: if is_valid_time_format(&config.timestamp_format) {
+                config.timestamp_format.trim().to_string()
+            } else {
+                DEFAULT_TIME_FORMAT.to_string()
+            },
             commands: load_commands(),
             send_collapsed: false,
             fullscreen: false,
             titlebar_dark: None,
         };
-        app.sessions.push(Session::new(1, "会话 1".to_string()));
+        let mut first = Session::new(1, "会话 1".to_string());
+        first.time_format = app.time_format.clone();
+        app.sessions.push(first);
         app
     }
 }
@@ -276,8 +286,27 @@ impl App {
     fn add_session(&mut self) {
         let id = self.next_seq;
         self.next_seq += 1;
-        self.sessions.push(Session::new(id, format!("会话 {id}")));
+        let mut session = Session::new(id, format!("会话 {id}"));
+        session.time_format = self.effective_time_format();
+        self.sessions.push(session);
         self.active = id;
+    }
+
+    fn effective_time_format(&self) -> String {
+        if is_valid_time_format(&self.time_format) {
+            self.time_format.trim().to_string()
+        } else {
+            DEFAULT_TIME_FORMAT.to_string()
+        }
+    }
+
+    fn persist_config(&self) {
+        let _ = Config {
+            upload_url: self.upload_url.trim().to_string(),
+            appearance: appearance_name(self.appearance_choice).to_string(),
+            timestamp_format: self.effective_time_format(),
+        }
+        .save();
     }
 
     fn close_session(&mut self, id: usize) {
@@ -572,6 +601,7 @@ impl App {
 
     fn settings_ui(&mut self, ui: &mut Ui<'_>) {
         let mut save = false;
+        let danger = ui.theme().danger;
         ui.dialog("settings").title("设置").children(|ui| {
             ui.text("外观").text_sm().muted();
             let themes = [(0u8, "深色"), (1, "浅色"), (2, "跟随系统")];
@@ -585,11 +615,49 @@ impl App {
                 let dark = target_dark(self.appearance_choice);
                 self.titlebar_dark = Some(dark);
                 apply_windows_titlebar(ui, dark);
-                let _ = Config {
-                    upload_url: self.upload_url.trim().to_string(),
-                    appearance: appearance_name(self.appearance_choice).to_string(),
+                self.persist_config();
+            }
+            ui.text("时间戳格式").text_sm().muted();
+            let mut preset = TIME_FORMAT_PRESETS
+                .iter()
+                .position(|(_, format)| *format == self.time_format)
+                .map(|index| index as u8)
+                .unwrap_or(TIME_FORMAT_PRESETS.len() as u8);
+            let mut preset_options: Vec<(u8, String)> = TIME_FORMAT_PRESETS
+                .iter()
+                .enumerate()
+                .map(|(index, (label, _))| (index as u8, (*label).to_string()))
+                .collect();
+            preset_options.push((TIME_FORMAT_PRESETS.len() as u8, "自定义".to_string()));
+            if ui.select(&mut preset, &preset_options).w(230).changed() {
+                if let Some((_, format)) = TIME_FORMAT_PRESETS.get(preset as usize) {
+                    self.time_format = (*format).to_string();
+                    self.persist_config();
                 }
-                .save();
+            }
+            let response = ui
+                .text_input(&mut self.time_format)
+                .mono()
+                .w_fill()
+                .placeholder(DEFAULT_TIME_FORMAT)
+                .response();
+            if response.submitted() || response.lost_focus() {
+                self.time_format = self.time_format.trim().to_string();
+                if is_valid_time_format(&self.time_format) {
+                    self.persist_config();
+                }
+            }
+            if is_valid_time_format(&self.time_format) {
+                ui.text(format!(
+                    "示例: {}",
+                    format_timestamp(Local::now().timestamp_millis(), &self.time_format)
+                ))
+                .text_sm()
+                .muted();
+            } else {
+                ui.text("格式无效：请使用 chrono 时间格式，如 %Y-%m-%d %H:%M:%S%.3f")
+                    .text_sm()
+                    .text_color(danger);
             }
             ui.separator();
             ui.text("上传接口").text_sm().muted();
@@ -648,11 +716,7 @@ impl App {
         });
         if save {
             self.upload_url = self.upload_url.trim().to_string();
-            let _ = Config {
-                upload_url: self.upload_url.clone(),
-                appearance: appearance_name(self.appearance_choice).to_string(),
-            }
-            .save();
+            self.persist_config();
         }
     }
 }
@@ -673,6 +737,13 @@ impl cpui::App for App {
             self.refresh_ports();
         }
         self.pump_all();
+        let time_format = self.effective_time_format();
+        for session in &mut self.sessions {
+            if session.time_format != time_format {
+                session.time_format = time_format.clone();
+                session.rebuild_rows();
+            }
+        }
         self.handle_shortcuts(ui);
 
         // 保存日志对话框返回

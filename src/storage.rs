@@ -85,6 +85,8 @@ pub struct Config {
     pub upload_url: String,
     /// 外观：dark / light / system。
     pub appearance: String,
+    /// 日志时间戳格式（chrono strftime）。
+    pub timestamp_format: String,
 }
 
 impl Default for Config {
@@ -92,6 +94,7 @@ impl Default for Config {
         Self {
             upload_url: String::new(),
             appearance: "dark".to_string(),
+            timestamp_format: "%Y-%m-%d %H:%M:%S%.3f".to_string(),
         }
     }
 }
@@ -108,6 +111,11 @@ impl Config {
                     if matches!(value, "dark" | "light" | "system") {
                         config.appearance = value.to_string();
                     }
+                } else if let Some(value) = line.strip_prefix("timestamp_format=") {
+                    let value = value.trim();
+                    if !value.is_empty() {
+                        config.timestamp_format = value.to_string();
+                    }
                 }
             }
         }
@@ -122,9 +130,10 @@ impl Config {
         fs::write(
             path,
             format!(
-                "upload_url={}\nappearance={}\n",
+                "upload_url={}\nappearance={}\ntimestamp_format={}\n",
                 self.upload_url.trim(),
-                self.appearance
+                self.appearance,
+                self.timestamp_format.trim()
             ),
         )
         .map_err(|e| e.to_string())
