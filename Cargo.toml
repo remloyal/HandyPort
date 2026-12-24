@@ -1,0 +1,20 @@
+[package]
+name = "serial_port_assistant"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+cpui = "0.4.3"
+serialport = "4.10"
+hidapi = { version = "2.6", features = ["windows-native"] }
+encoding_rs = "0.8"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+regex = "1"
+ureq = "2"
+
+[profile.release]
+opt-level = "z"       # 优先优化体积（也可尝试 "s"，两者效果因项目而异）
+lto = true            # 开启全链接时优化，跨 crate 剔除无用代码
+codegen-units = 1     # 牺牲编译速度，换取更激进的跨单元优化
+panic = "abort"       # Panic 时直接终止，去掉栈展开相关代码
+strip = true          # 自动剥离符号表和调试信息
