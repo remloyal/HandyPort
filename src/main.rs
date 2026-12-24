@@ -3,6 +3,7 @@
 mod app;
 mod modbus;
 mod notify;
+mod script;
 mod session;
 mod session_types;
 mod share;

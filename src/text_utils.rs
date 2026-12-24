@@ -4,7 +4,7 @@ use chrono::{Local, TimeZone, Utc};
 use encoding_rs::GBK;
 use regex::Regex;
 
-use crate::session_types::{CustomRule, EncodingKind};
+use crate::session_types::{CustomRule, EncodingKind, HighlightColor, HighlightRule};
 use crate::waveform::Waveform;
 
 pub const DEFAULT_TIME_FORMAT: &str = "%Y-%m-%d %H:%M:%S%.3f";
@@ -225,19 +225,58 @@ pub(crate) fn parse_import_body(body: &str) -> Vec<u8> {
     body.as_bytes().to_vec()
 }
 
-pub(crate) fn keyword_matches(keywords: &str, text: &str) -> bool {
-    let list = parse_keywords(keywords);
-    if list.is_empty() {
-        return false;
+/// 解析高亮规则文本：`关键字` 或 `关键字:颜色`，逗号/分号/空白分隔。
+pub(crate) fn parse_highlight_rules(text: &str) -> Vec<HighlightRule> {
+    text.split(|c: char| c == ',' || c == '，' || c == ';' || c == '；' || c.is_whitespace())
+        .map(str::trim)
+        .filter(|token| !token.is_empty())
+        .map(|token| {
+            if let Some((keyword, color)) = token.rsplit_once(':') {
+                if let Some(color) = HighlightColor::parse(color) {
+                    let keyword = keyword.trim();
+                    if !keyword.is_empty() {
+                        return HighlightRule {
+                            keyword: keyword.to_string(),
+                            color,
+                        };
+                    }
+                }
+            }
+            HighlightRule {
+                keyword: token.to_string(),
+                color: HighlightColor::Yellow,
+            }
+        })
+        .collect()
+}
+
+/// 把高亮规则序列化为持久化字符串。
+pub(crate) fn format_highlight_rules(rules: &[HighlightRule]) -> String {
+    rules
+        .iter()
+        .filter(|rule| !rule.keyword.trim().is_empty())
+        .map(|rule| format!("{}:{}", rule.keyword.trim(), rule.color.token()))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// 返回文本命中的第一条高亮规则颜色（按规则顺序优先）。
+pub(crate) fn keyword_highlight(keywords: &str, text: &str) -> Option<HighlightColor> {
+    let rules = parse_highlight_rules(keywords);
+    if rules.is_empty() {
+        return None;
     }
     let lower = text.to_lowercase();
-    list.iter().any(|keyword| lower.contains(&keyword.to_lowercase()))
+    rules
+        .iter()
+        .find(|rule| lower.contains(&rule.keyword.to_lowercase()))
+        .map(|rule| rule.color)
 }
 
 pub(crate) fn parse_keywords(text: &str) -> Vec<String> {
-    text.split(|c: char| c == ',' || c == '，' || c == ';' || c == '；' || c.is_whitespace())
-        .map(|item| item.trim().to_string())
-        .filter(|item| !item.is_empty())
+    parse_highlight_rules(text)
+        .into_iter()
+        .map(|rule| rule.keyword)
         .collect()
 }
 

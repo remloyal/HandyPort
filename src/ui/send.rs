@@ -222,6 +222,14 @@ pub(crate) fn send_ui(
                     {
                         ui.open_dialog("auto_reply");
                     }
+                    if ui
+                        .button("脚本")
+                        .small()
+                        .tooltip("用 Lua 脚本在收发数据时做转换/自动回复")
+                        .clicked()
+                    {
+                        ui.open_dialog("script");
+                    }
                     let file_status = session
                         .file_sending_name
                         .clone()

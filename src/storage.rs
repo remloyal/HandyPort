@@ -77,6 +77,10 @@ pub struct SessionState {
     pub auto_reply: bool,
     #[serde(default)]
     pub auto_reply_rules: Vec<AutoReplyRule>,
+    #[serde(default)]
+    pub script_enabled: bool,
+    #[serde(default)]
+    pub script_source: String,
 }
 
 impl Default for SessionState {

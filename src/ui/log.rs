@@ -1,6 +1,6 @@
 use cpui::{FileDialog, Ui};
 
-use crate::session::{DisplayMode, EncodingKind, EntryKind, Protocol, Session};
+use crate::session::{DisplayMode, EncodingKind, EntryKind, HighlightColor, Protocol, Session};
 use crate::share::LogShare;
 use crate::ui::selection_background;
 
@@ -194,6 +194,18 @@ pub(crate) fn upload_log(
 }
 
 
+fn highlight_color(theme: &cpui::Theme, color: HighlightColor) -> cpui::Color {
+    match color {
+        HighlightColor::Red => theme.danger,
+        HighlightColor::Orange => cpui::Color::hex(0xf97316),
+        HighlightColor::Yellow => theme.warning,
+        HighlightColor::Green => theme.success,
+        HighlightColor::Blue => theme.accent,
+        HighlightColor::Purple => cpui::Color::hex(0xa855f7),
+        HighlightColor::Cyan => cpui::Color::hex(0x06b6d4),
+    }
+}
+
 pub(crate) fn log_ui(ui: &mut Ui<'_>, session: &mut Session, pending_import: &mut Option<usize>) {
     let theme = ui.theme();
     let mut display_dirty = false;
@@ -224,11 +236,20 @@ pub(crate) fn log_ui(ui: &mut Ui<'_>, session: &mut Session, pending_import: &mu
             if ui
                 .text_input(&mut session.log_keywords)
                 .w(120)
-                .placeholder("关键字，逗号分隔")
+                .placeholder("关键字[:颜色]")
+                .tooltip("多个关键字用逗号分隔；可用 关键字:颜色 指定高亮色，如 error:red")
                 .clearable()
                 .changed()
             {
                 display_dirty = true;
+            }
+            if ui
+                .button("规则")
+                .small()
+                .tooltip("编辑高亮关键字与颜色")
+                .clicked()
+            {
+                ui.open_dialog("highlight_rules");
             }
             ui.checkbox(&mut session.keyword_notify, "提示")
                 .tooltip("收到匹配高亮关键字的 RX 数据时发出提示音并闪烁任务栏")
@@ -340,7 +361,9 @@ pub(crate) fn log_ui(ui: &mut Ui<'_>, session: &mut Session, pending_import: &mu
         let entry = &rows[row];
         let selected = selection_range.is_some_and(|(lo, hi)| entry.id >= lo && entry.id <= hi);
         let matched = searching && entry.text.to_lowercase().contains(&search_needle);
-        let color = if entry.highlight {
+        let color = if let Some(highlight) = entry.highlight_color {
+            highlight_color(&theme, highlight)
+        } else if entry.highlight {
             theme.warning
         } else if matches!(entry.kind, EntryKind::Rx | EntryKind::Tx) && looks_like_json(&entry.text)
         {

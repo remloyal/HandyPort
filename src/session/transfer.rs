@@ -223,9 +223,25 @@ impl Session {
     }
 
     /// 发送原始字节，成功提交给后台线程返回 true。
-    pub fn send_bytes(&mut self, data: Vec<u8>) -> bool {
+    pub fn send_bytes(&mut self, mut data: Vec<u8>) -> bool {
         if !self.is_open() {
             self.send_error = Some("设备未打开".to_string());
+            return false;
+        }
+        if let Some(result) = self.run_before_send_script(&data) {
+            match result {
+                Ok(Some(replaced)) => data = replaced,
+                Ok(None) => {}
+                Err(e) => {
+                    self.send_error = Some(e.clone());
+                    self.toast = Some(e.clone());
+                    self.push_note(e, EntryKind::Error);
+                    return false;
+                }
+            }
+        }
+        if data.is_empty() {
+            self.send_error = Some("发送内容为空".to_string());
             return false;
         }
         let Some(tx) = &self.cmd_tx else {

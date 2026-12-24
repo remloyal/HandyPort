@@ -21,6 +21,7 @@ use crate::waveform::Waveform;
 
 mod auto_reply;
 mod log;
+mod script;
 mod transfer;
 mod viz;
 
@@ -79,6 +80,9 @@ pub struct Session {
     /// 收到匹配高亮关键字的 RX 数据时发出提示音并闪烁任务栏。
     pub keyword_notify: bool,
     pub keyword_alert: bool,
+    /// 高亮规则弹窗的编辑副本（仅运行时使用）。
+    pub highlight_editor: Vec<HighlightRule>,
+    pub highlight_editor_loaded: bool,
     pub auto_save: bool,
     auto_save_file: Option<std::fs::File>,
     auto_save_size: u64,
@@ -108,6 +112,12 @@ pub struct Session {
     file_next: Option<Instant>,
     pub file_sending_name: Option<String>,
     pub send_error: Option<String>,
+
+    // Lua 脚本钩子
+    pub script_enabled: bool,
+    pub script_source: String,
+    pub(crate) script_engine: Option<crate::script::ScriptEngine>,
+    pub script_error: Option<String>,
 
     // 自动应答：收到匹配内容时自动发送回复
     pub auto_reply: bool,
@@ -203,6 +213,8 @@ impl Session {
             log_keywords: String::new(),
             keyword_notify: false,
             keyword_alert: false,
+            highlight_editor: Vec::new(),
+            highlight_editor_loaded: false,
             auto_save: false,
             auto_save_file: None,
             auto_save_size: 0,
@@ -224,6 +236,10 @@ impl Session {
             file_next: None,
             file_sending_name: None,
             send_error: None,
+            script_enabled: false,
+            script_source: String::new(),
+            script_engine: None,
+            script_error: None,
             auto_reply: false,
             auto_reply_rules: Vec::new(),
             auto_reply_compiled: Vec::new(),
@@ -299,6 +315,8 @@ impl Session {
             auto_reconnect: self.auto_reconnect,
             auto_reply: self.auto_reply,
             auto_reply_rules: self.auto_reply_rules.clone(),
+            script_enabled: self.script_enabled,
+            script_source: self.script_source.clone(),
         }
     }
 
@@ -335,6 +353,9 @@ impl Session {
         self.auto_reply = state.auto_reply;
         self.auto_reply_rules = state.auto_reply_rules.clone();
         self.apply_auto_reply_rules();
+        self.script_enabled = state.script_enabled;
+        self.script_source = state.script_source.clone();
+        self.apply_script();
         self.reconnect_at = None;
         // 运行时状态保持默认
         self.status = Status::Closed;
@@ -769,8 +790,13 @@ impl Session {
         }
     }
 
-    fn on_rx(&mut self, bytes: Vec<u8>, report_id: Option<u8>) {
+    fn on_rx(&mut self, mut bytes: Vec<u8>, report_id: Option<u8>) {
         if bytes.is_empty() {
+            return;
+        }
+        let actions = self.run_after_receive_script(&mut bytes);
+        if bytes.is_empty() {
+            self.finish_script_actions(actions);
             return;
         }
         self.rx_bytes += bytes.len() as u64;
@@ -788,6 +814,7 @@ impl Session {
                 self.custom_report_id = report_id;
                 self.custom_feed(data);
             }
+            self.finish_script_actions(actions);
             return;
         }
         self.push_entry(EntryKind::Rx, bytes.clone(), report_id);
@@ -814,6 +841,7 @@ impl Session {
                 push_wave_from_text(&mut self.wave, &regex, &text);
             }
         }
+        self.finish_script_actions(actions);
     }
 
 }

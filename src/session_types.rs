@@ -238,11 +238,80 @@ pub struct LogEntry {
 }
 
 /// 显示行缓存，供虚拟列表直接渲染。
+/// 日志高亮颜色（由主题映射到具体色值）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HighlightColor {
+    Red,
+    Orange,
+    Yellow,
+    Green,
+    Blue,
+    Purple,
+    Cyan,
+}
+
+impl HighlightColor {
+    pub const ALL: [HighlightColor; 7] = [
+        HighlightColor::Red,
+        HighlightColor::Orange,
+        HighlightColor::Yellow,
+        HighlightColor::Green,
+        HighlightColor::Blue,
+        HighlightColor::Purple,
+        HighlightColor::Cyan,
+    ];
+
+    pub fn token(self) -> &'static str {
+        match self {
+            HighlightColor::Red => "red",
+            HighlightColor::Orange => "orange",
+            HighlightColor::Yellow => "yellow",
+            HighlightColor::Green => "green",
+            HighlightColor::Blue => "blue",
+            HighlightColor::Purple => "purple",
+            HighlightColor::Cyan => "cyan",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            HighlightColor::Red => "红色",
+            HighlightColor::Orange => "橙色",
+            HighlightColor::Yellow => "黄色",
+            HighlightColor::Green => "绿色",
+            HighlightColor::Blue => "蓝色",
+            HighlightColor::Purple => "紫色",
+            HighlightColor::Cyan => "青色",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "red" | "红" | "红色" => Some(HighlightColor::Red),
+            "orange" | "橙" | "橙色" => Some(HighlightColor::Orange),
+            "yellow" | "黄" | "黄色" => Some(HighlightColor::Yellow),
+            "green" | "绿" | "绿色" => Some(HighlightColor::Green),
+            "blue" | "蓝" | "蓝色" => Some(HighlightColor::Blue),
+            "purple" | "紫" | "紫色" => Some(HighlightColor::Purple),
+            "cyan" | "青" | "青色" => Some(HighlightColor::Cyan),
+            _ => None,
+        }
+    }
+}
+
+/// 单条日志高亮规则。
+#[derive(Clone, Debug)]
+pub struct HighlightRule {
+    pub keyword: String,
+    pub color: HighlightColor,
+}
+
 pub struct LogRow {
     pub id: u64,
     pub text: String,
     pub kind: EntryKind,
     pub highlight: bool,
+    pub highlight_color: Option<HighlightColor>,
 }
 
 /// 自定义解析字段的数值序列（多通道曲线用）。

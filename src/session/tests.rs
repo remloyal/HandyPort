@@ -577,3 +577,78 @@
         assert!(session.image_has_frame());
         assert_eq!(session.image_dims(), (8, 8));
     }
+    #[test]
+    fn lua_script_hooks_transform_data() {
+        use crate::script::ScriptEngine;
+        let engine = ScriptEngine::new(
+            r#"
+            function _after_receive(data)
+                log("len=" .. #data)
+                send("ACK")
+                return string.upper(data)
+            end
+            function _before_send(data)
+                return data .. "!"
+            end
+            "#,
+        )
+        .unwrap();
+        let mut data = b"hi".to_vec();
+        let actions = engine.after_receive(&mut data).unwrap();
+        assert_eq!(data, b"HI");
+        assert_eq!(actions.notes, vec!["len=2".to_string()]);
+        assert_eq!(actions.sends, vec![b"ACK".to_vec()]);
+        assert_eq!(engine.before_send(b"x").unwrap(), Some(b"x!".to_vec()));
+    }
+
+    #[test]
+    fn session_script_transforms_rx_and_reports_errors() {
+        let mut session = Session::new(1, "脚本".to_string());
+        session.script_source = r#"
+            function _after_receive(data)
+                return string.reverse(data)
+            end
+        "#
+        .to_string();
+        session.apply_script();
+        assert!(session.script_error.is_none());
+        session.script_enabled = true;
+        session.on_rx(b"abc".to_vec(), None);
+        assert_eq!(session.entries.back().unwrap().bytes, b"cba");
+
+        session.script_source = "function _after_receive(".to_string();
+        session.apply_script();
+        assert!(session.script_error.is_some());
+    }
+
+    #[test]
+    fn colored_highlight_rules_parse_and_apply() {
+        let rules = parse_highlight_rules("error:red, warn:orange, info");
+        assert_eq!(rules.len(), 3);
+        assert_eq!(rules[0].color, HighlightColor::Red);
+        assert_eq!(rules[1].color, HighlightColor::Orange);
+        assert_eq!(rules[2].color, HighlightColor::Yellow);
+        assert_eq!(
+            format_highlight_rules(&rules),
+            "error:red, warn:orange, info:yellow"
+        );
+        assert_eq!(
+            keyword_highlight("error:red, info:green", "an ERROR happened"),
+            Some(HighlightColor::Red)
+        );
+        assert_eq!(
+            keyword_highlight("error:red, info:green", "info: ok"),
+            Some(HighlightColor::Green)
+        );
+        assert_eq!(keyword_highlight("error:red", "nothing"), None);
+
+        let mut session = Session::new(1, "测试".to_string());
+        session.log_keywords = "error:red, warn:orange".to_string();
+        session.push_entry(EntryKind::Rx, b"error 1".to_vec(), None);
+        assert_eq!(session.rows[0].highlight_color, Some(HighlightColor::Red));
+        session.push_entry(EntryKind::Rx, b"warning 2".to_vec(), None);
+        assert_eq!(session.rows[1].highlight_color, Some(HighlightColor::Orange));
+        session.rebuild_rows();
+        assert_eq!(session.rows[0].highlight_color, Some(HighlightColor::Red));
+        assert!(session.rows[0].highlight);
+    }

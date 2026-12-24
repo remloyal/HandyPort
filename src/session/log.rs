@@ -80,12 +80,14 @@ impl Session {
             if self.row_visible(entry.kind) {
                 let text = self.format_entry(entry);
                 if self.search_allows(&text) {
-                    let highlight = entry.highlight || keyword_matches(&self.log_keywords, &text);
+                    let color = keyword_highlight(&self.log_keywords, &text)
+                        .or_else(|| entry.highlight.then_some(HighlightColor::Yellow));
                     rows.push_back(LogRow {
                         id: entry.id,
                         text,
                         kind: entry.kind,
-                        highlight,
+                        highlight: color.is_some(),
+                        highlight_color: color,
                     });
                 }
             }
@@ -250,8 +252,8 @@ impl Session {
         } else {
             String::new()
         };
-        let keyword_hit = keyword_matches(&self.log_keywords, &text_for_keyword);
-        if kind == EntryKind::Rx && keyword_hit && self.keyword_notify {
+        let keyword_color = keyword_highlight(&self.log_keywords, &text_for_keyword);
+        if kind == EntryKind::Rx && keyword_color.is_some() && self.keyword_notify {
             self.keyword_alert = true;
         }
         let entry = LogEntry {
@@ -267,8 +269,9 @@ impl Session {
         let pending = if self.row_visible(kind) {
             let text = self.format_entry(&entry);
             if self.search_allows(&text) {
-                let row_highlight = highlight || keyword_matches(&self.log_keywords, &text);
-                Some((text, row_highlight))
+                let row_color = keyword_highlight(&self.log_keywords, &text)
+                    .or_else(|| highlight.then_some(HighlightColor::Yellow));
+                Some((text, row_color))
             } else {
                 None
             }
@@ -276,13 +279,14 @@ impl Session {
             None
         };
         self.entries.push_back(entry);
-        if let Some((text, row_highlight)) = pending {
+        if let Some((text, row_color)) = pending {
             self.auto_save_line(&text);
             self.rows.push_back(LogRow {
                 id,
                 text,
                 kind,
-                highlight: row_highlight,
+                highlight: row_color.is_some(),
+                highlight_color: row_color,
             });
         }
         self.trim_log();
@@ -305,7 +309,7 @@ impl Session {
             highlight: false,
         };
         let text = self.format_entry(&entry);
-        let row_highlight = keyword_matches(&self.log_keywords, &text);
+        let row_color = keyword_highlight(&self.log_keywords, &text);
         self.entries.push_back(entry);
         if self.search_allows(&text) {
             self.auto_save_line(&text);
@@ -313,7 +317,8 @@ impl Session {
                 id,
                 text,
                 kind,
-                highlight: row_highlight,
+                highlight: row_color.is_some(),
+                highlight_color: row_color,
             });
         }
         self.trim_log();

@@ -17,6 +17,8 @@ use crate::storage::{
 use crate::transport::{HidEntry, PortEntry, WakeSlot, list_ports};
 use crate::ui::connection::{connection_ui, refresh_hid};
 use crate::ui::auto_reply::auto_reply_dialog_ui;
+use crate::ui::highlight::highlight_dialog_ui;
+use crate::ui::script::script_dialog_ui;
 use crate::ui::log::{log_ui, receive_toolbar_ui};
 use crate::ui::selection_background;
 use crate::ui::send::{custom_ui, modbus_ui, send_ui};
@@ -1029,6 +1031,8 @@ impl cpui::App for App {
         let active_idx = self.active_index();
         if let Some(session) = self.sessions.get_mut(active_idx) {
             auto_reply_dialog_ui(ui, session);
+            script_dialog_ui(ui, session);
+            highlight_dialog_ui(ui, session);
         }
 
         // 一次性提示（包含本帧交互与后台事件触发的提示）
