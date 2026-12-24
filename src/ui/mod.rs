@@ -1,5 +1,6 @@
 use cpui::{Color, Theme};
 
+pub mod auto_reply;
 pub mod connection;
 pub mod log;
 pub mod send;

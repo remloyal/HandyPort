@@ -19,6 +19,7 @@ use crate::transport::{
 };
 use crate::waveform::Waveform;
 
+mod auto_reply;
 mod log;
 mod transfer;
 mod viz;
@@ -75,6 +76,9 @@ pub struct Session {
     pub filter_log: bool,
     /// 日志高亮关键字（逗号/空白分隔）。
     pub log_keywords: String,
+    /// 收到匹配高亮关键字的 RX 数据时发出提示音并闪烁任务栏。
+    pub keyword_notify: bool,
+    pub keyword_alert: bool,
     pub auto_save: bool,
     auto_save_file: Option<std::fs::File>,
     auto_save_size: u64,
@@ -105,6 +109,14 @@ pub struct Session {
     pub file_sending_name: Option<String>,
     pub send_error: Option<String>,
 
+    // 自动应答：收到匹配内容时自动发送回复
+    pub auto_reply: bool,
+    pub auto_reply_rules: Vec<AutoReplyRule>,
+    auto_reply_compiled: Vec<Option<Regex>>,
+    pub auto_reply_error: Option<String>,
+    auto_reply_queue: VecDeque<(Instant, Vec<u8>)>,
+    auto_reply_last: Vec<Option<Instant>>,
+
     // 数据可视化：曲线/数值/频谱/图像
     pub viz: VizMode,
     pub wave: Waveform,
@@ -127,6 +139,8 @@ pub struct Session {
     pub image: ImageConfig,
     image_buf: Vec<u8>,
     pub image_frame: Vec<u8>,
+    /// 压缩图像解码后的宽高。
+    image_decoded: Option<(u32, u32)>,
     // 自定义解析
     pub custom: CustomConfig,
     custom_compiled: Vec<(String, Regex)>,
@@ -187,6 +201,8 @@ impl Session {
             log_search: String::new(),
             filter_log: false,
             log_keywords: String::new(),
+            keyword_notify: false,
+            keyword_alert: false,
             auto_save: false,
             auto_save_file: None,
             auto_save_size: 0,
@@ -208,6 +224,12 @@ impl Session {
             file_next: None,
             file_sending_name: None,
             send_error: None,
+            auto_reply: false,
+            auto_reply_rules: Vec::new(),
+            auto_reply_compiled: Vec::new(),
+            auto_reply_error: None,
+            auto_reply_queue: VecDeque::new(),
+            auto_reply_last: Vec::new(),
             viz: VizMode::Off,
             wave: Waveform::default(),
             channels: Vec::new(),
@@ -222,6 +244,7 @@ impl Session {
             image: ImageConfig::default(),
             image_buf: Vec::new(),
             image_frame: Vec::new(),
+            image_decoded: None,
             custom,
             custom_compiled,
             custom_buf: Vec::new(),
@@ -254,6 +277,7 @@ impl Session {
             show_time: self.show_time,
             show_delta: self.show_delta,
             log_keywords: self.log_keywords.clone(),
+            keyword_notify: self.keyword_notify,
             show_tx: self.show_tx,
             auto_scroll: self.auto_scroll,
             protocol: self.protocol,
@@ -273,6 +297,8 @@ impl Session {
             image: self.image.clone(),
             auto_save: self.auto_save,
             auto_reconnect: self.auto_reconnect,
+            auto_reply: self.auto_reply,
+            auto_reply_rules: self.auto_reply_rules.clone(),
         }
     }
 
@@ -286,6 +312,7 @@ impl Session {
         self.show_time = state.show_time;
         self.show_delta = state.show_delta;
         self.log_keywords = state.log_keywords.clone();
+        self.keyword_notify = state.keyword_notify;
         self.show_tx = state.show_tx;
         self.auto_scroll = state.auto_scroll;
         self.protocol = state.protocol;
@@ -305,6 +332,9 @@ impl Session {
         self.image = state.image.clone();
         self.auto_save = state.auto_save;
         self.auto_reconnect = state.auto_reconnect;
+        self.auto_reply = state.auto_reply;
+        self.auto_reply_rules = state.auto_reply_rules.clone();
+        self.apply_auto_reply_rules();
         self.reconnect_at = None;
         // 运行时状态保持默认
         self.status = Status::Closed;
@@ -342,6 +372,7 @@ impl Session {
         self.file_queue.clear();
         self.file_next = None;
         self.file_sending_name = None;
+        self.auto_reply_queue.clear();
     }
 
     /// 当前是否处于需要数值样本的可视化模式（曲线/数值/频谱）。
@@ -743,6 +774,7 @@ impl Session {
             return;
         }
         self.rx_bytes += bytes.len() as u64;
+        self.auto_reply_check(&bytes);
         if self.viz == VizMode::Image {
             self.image_feed(&bytes);
         }

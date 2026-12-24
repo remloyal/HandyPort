@@ -16,6 +16,7 @@ use crate::storage::{
 };
 use crate::transport::{HidEntry, PortEntry, WakeSlot, list_ports};
 use crate::ui::connection::{connection_ui, refresh_hid};
+use crate::ui::auto_reply::auto_reply_dialog_ui;
 use crate::ui::log::{log_ui, receive_toolbar_ui};
 use crate::ui::selection_background;
 use crate::ui::send::{custom_ui, modbus_ui, send_ui};
@@ -800,6 +801,9 @@ impl cpui::App for App {
             ui.request_repaint_after(scan_at.saturating_duration_since(scan_now));
         }
         self.pump_all();
+        if self.sessions.iter_mut().any(|s| std::mem::take(&mut s.keyword_alert)) {
+            crate::notify::alert(ui);
+        }
         let time_format = self.effective_time_format();
         for session in &mut self.sessions {
             if session.time_format != time_format {
@@ -1022,6 +1026,10 @@ impl cpui::App for App {
 
         self.settings_ui(ui);
         self.commands_dialog_ui(ui);
+        let active_idx = self.active_index();
+        if let Some(session) = self.sessions.get_mut(active_idx) {
+            auto_reply_dialog_ui(ui, session);
+        }
 
         // 一次性提示（包含本帧交互与后台事件触发的提示）
         let toasts: Vec<String> = self
@@ -1042,6 +1050,7 @@ impl cpui::App for App {
                 session.batch_tick(),
                 session.file_tick(),
                 session.modbus_poll_tick(),
+                session.auto_reply_tick(),
             ] {
                 if let Some((delay, sent)) = result {
                     sent_now |= sent;

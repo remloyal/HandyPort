@@ -245,6 +245,15 @@ impl Session {
         let id = self.next_id;
         self.next_id += 1;
         self.total_log_bytes += bytes.len();
+        let text_for_keyword = if kind == EntryKind::Rx {
+            decode_text(&bytes, self.encoding)
+        } else {
+            String::new()
+        };
+        let keyword_hit = keyword_matches(&self.log_keywords, &text_for_keyword);
+        if kind == EntryKind::Rx && keyword_hit && self.keyword_notify {
+            self.keyword_alert = true;
+        }
         let entry = LogEntry {
             id,
             time_ms,

@@ -6,7 +6,8 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::session::{
-    CustomConfig, DisplayMode, EncodingKind, ImageConfig, Kind, LineEnding, Protocol, VizMode,
+    AutoReplyRule, CustomConfig, DisplayMode, EncodingKind, ImageConfig, Kind, LineEnding,
+    Protocol, VizMode,
 };
 use crate::spectrum::SpectrumWindow;
 use crate::transport::{ComConfig, HidConfig};
@@ -48,6 +49,8 @@ pub struct SessionState {
     pub show_delta: bool,
     #[serde(default)]
     pub log_keywords: String,
+    #[serde(default)]
+    pub keyword_notify: bool,
     pub show_tx: bool,
     pub auto_scroll: bool,
     pub protocol: Protocol,
@@ -70,6 +73,10 @@ pub struct SessionState {
     pub auto_save: bool,
     #[serde(default)]
     pub auto_reconnect: bool,
+    #[serde(default)]
+    pub auto_reply: bool,
+    #[serde(default)]
+    pub auto_reply_rules: Vec<AutoReplyRule>,
 }
 
 impl Default for SessionState {

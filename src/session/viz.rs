@@ -70,6 +70,35 @@ impl Session {
     pub fn clear_image(&mut self) {
         self.image_buf.clear();
         self.image_frame.clear();
+        self.image_decoded = None;
+    }
+
+    /// 实际用于显示的像素格式：压缩流解码后按 RGB888 存储。
+    pub fn image_effective_format(&self) -> ImageFormat {
+        match self.image.format {
+            ImageFormat::Compressed => ImageFormat::Rgb888,
+            other => other,
+        }
+    }
+
+    /// 当前图像的宽高：压缩流取解码结果，原始格式取配置值。
+    pub fn image_dims(&self) -> (u32, u32) {
+        if self.image.format == ImageFormat::Compressed {
+            self.image_decoded.unwrap_or((0, 0))
+        } else {
+            (self.image.width, self.image.height)
+        }
+    }
+
+    pub fn image_has_frame(&self) -> bool {
+        let (width, height) = self.image_dims();
+        if width == 0 || height == 0 {
+            return false;
+        }
+        let need = (width as usize)
+            .saturating_mul(height as usize)
+            .saturating_mul(self.image_effective_format().bytes_per_pixel());
+        self.image_frame.len() >= need
     }
 
     /// 导入已保存的日志文本：RX/TX 行还原为字节重新写入日志，RX 会按当前协议重新解析并进入可视化。
@@ -119,12 +148,13 @@ impl Session {
 
     /// 把当前图像帧保存为 24 位 BMP 文件。
     pub fn save_image_bmp(&self, path: &std::path::Path) -> Result<(), String> {
-        let frame_size = self.image.frame_size();
-        if frame_size == 0 || self.image_frame.len() < frame_size {
+        if !self.image_has_frame() {
             return Err("没有完整图像帧".to_string());
         }
-        let width = self.image.width as usize;
-        let height = self.image.height as usize;
+        let (width, height) = self.image_dims();
+        let width = width as usize;
+        let height = height as usize;
+        let format = self.image_effective_format();
         let row_pad = (4 - (width * 3) % 4) % 4;
         let row_size = width * 3 + row_pad;
         let pixel_size = row_size * height;
@@ -147,11 +177,7 @@ impl Session {
         out.extend_from_slice(&0u32.to_le_bytes());
         for y in (0..height).rev() {
             for x in 0..width {
-                let (r, g, b) = image_pixel_rgb(
-                    &self.image_frame,
-                    self.image.format,
-                    y * width + x,
-                )
+                let (r, g, b) = image_pixel_rgb(&self.image_frame, format, y * width + x)
                 .unwrap_or((0, 0, 0));
                 out.push(b);
                 out.push(g);
@@ -167,6 +193,10 @@ impl Session {
     }
 
     pub(crate) fn image_feed(&mut self, bytes: &[u8]) {
+        if self.image.format == ImageFormat::Compressed {
+            self.compressed_image_feed(bytes);
+            return;
+        }
         let frame_size = self.image.frame_size();
         if frame_size == 0 {
             return;
@@ -175,6 +205,41 @@ impl Session {
         while self.image_buf.len() >= frame_size {
             let rest = self.image_buf.split_off(frame_size);
             self.image_frame = std::mem::replace(&mut self.image_buf, rest);
+        }
+    }
+
+    /// 从压缩流缓冲中提取完整 PNG/JPEG 帧并解码为 RGB888。
+    fn compressed_image_feed(&mut self, bytes: &[u8]) {
+        self.image_buf.extend_from_slice(bytes);
+        loop {
+            let Some((start, jpeg)) = find_image_start(&self.image_buf) else {
+                // 保留末尾几个字节，避免图像头跨两次接收被丢弃
+                if self.image_buf.len() > 8 {
+                    let keep = self.image_buf.len() - 8;
+                    self.image_buf.drain(..keep);
+                }
+                break;
+            };
+            if start > 0 {
+                self.image_buf.drain(..start);
+            }
+            let Some(end) = find_image_end(&self.image_buf, jpeg) else {
+                if self.image_buf.len() > 8 * 1024 * 1024 {
+                    self.image_buf.clear();
+                }
+                break;
+            };
+            let frame: Vec<u8> = self.image_buf.drain(..end).collect();
+            match image::load_from_memory(&frame) {
+                Ok(decoded) => {
+                    let rgb = decoded.to_rgb8();
+                    self.image_decoded = Some((rgb.width(), rgb.height()));
+                    self.image_frame = rgb.into_raw();
+                }
+                Err(e) => {
+                    self.last_error = Some(format!("图像解码失败: {e}"));
+                }
+            }
         }
     }
 

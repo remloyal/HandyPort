@@ -214,6 +214,14 @@ pub(crate) fn send_ui(
                         *pending_send_file = Some(session.id);
                         ui.show_file_dialog("send_file", FileDialog::open_file());
                     }
+                    if ui
+                        .button("自动应答")
+                        .small()
+                        .tooltip("配置收到匹配内容时自动发送的回复规则")
+                        .clicked()
+                    {
+                        ui.open_dialog("auto_reply");
+                    }
                     let file_status = session
                         .file_sending_name
                         .clone()

@@ -1,4 +1,5 @@
     use super::*;
+    use super::auto_reply::auto_reply_matches;
     use chrono::Utc;
     use encoding_rs::GBK;
 
@@ -468,4 +469,111 @@
         assert!(session.rows[1].text.contains("Modbus 响应"));
         assert_eq!(session.wave.len(), 2);
         assert_eq!(session.rx_bytes, 9);
+    }
+    #[test]
+    fn auto_reply_rules_match_and_queue() {
+        let mut session = Session::new(1, "测试".to_string());
+        session.auto_reply = true;
+        session.auto_reply_rules = vec![
+            AutoReplyRule {
+                enabled: true,
+                pattern: "at".to_string(),
+                reply: "OK".to_string(),
+                hex: false,
+                delay_ms: 20,
+            },
+            AutoReplyRule {
+                enabled: true,
+                pattern: r"re:^TEMP:(\d+)$".to_string(),
+                reply: "25.5".to_string(),
+                hex: false,
+                delay_ms: 0,
+            },
+        ];
+        session.apply_auto_reply_rules();
+        assert!(session.auto_reply_error.is_none());
+        let compiled = session.auto_reply_compiled[1].as_ref();
+        assert!(auto_reply_matches(&session.auto_reply_rules[1], compiled, "TEMP:42"));
+        assert!(!auto_reply_matches(&session.auto_reply_rules[1], compiled, "HUMI:42"));
+        assert!(auto_reply_matches(&session.auto_reply_rules[0], None, "AT+TEST"));
+
+        session.auto_reply_check(b"at
+
+");
+        assert_eq!(session.auto_reply_queue.len(), 1);
+        // 冷却时间内重复内容不会再次触发
+        session.auto_reply_check(b"AT again");
+        assert_eq!(session.auto_reply_queue.len(), 1);
+
+        session.auto_reply_rules[0].pattern = "re:[".to_string();
+        session.apply_auto_reply_rules();
+        assert!(session.auto_reply_error.is_some());
+    }
+
+    #[test]
+    fn auto_reply_state_roundtrip() {
+        let mut session = Session::new(1, "测试".to_string());
+        session.auto_reply = true;
+        session.auto_reply_rules = vec![AutoReplyRule {
+            enabled: true,
+            pattern: "PING".to_string(),
+            reply: "50 4F 4E 47".to_string(),
+            hex: true,
+            delay_ms: 5,
+        }];
+        let state = session.to_state();
+        let mut restored = Session::new(2, "恢复".to_string());
+        restored.apply_state(&state);
+        assert!(restored.auto_reply);
+        assert_eq!(restored.auto_reply_rules.len(), 1);
+        assert_eq!(restored.auto_reply_rules[0].reply, "50 4F 4E 47");
+        assert!(restored.auto_reply_rules[0].hex);
+    }
+
+    #[test]
+    fn keyword_notify_sets_alert() {
+        let mut session = Session::new(1, "测试".to_string());
+        session.log_keywords = "ERR".to_string();
+        session.keyword_notify = true;
+        session.push_entry(EntryKind::Rx, b"ok".to_vec(), None);
+        assert!(!session.keyword_alert);
+        session.push_entry(EntryKind::Rx, b"ERROR happened".to_vec(), None);
+        assert!(session.keyword_alert);
+    }
+
+    #[test]
+    fn compressed_png_and_jpeg_decode() {
+        let mut rgb = image::RgbImage::new(8, 8);
+        for y in 0..8 {
+            for x in 0..8 {
+                rgb.put_pixel(x, y, image::Rgb([(x * 30) as u8, (y * 30) as u8, 128]));
+            }
+        }
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgb8(rgb.clone())
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let mut session = Session::new(1, "图像".to_string());
+        session.image.format = ImageFormat::Compressed;
+        session.clear_image();
+        // 分片喂入，验证跨包拼接与头部识别
+        session.image_feed(&[0u8, 1, 2]);
+        session.image_feed(&png[..12]);
+        assert!(!session.image_has_frame());
+        session.image_feed(&png[12..]);
+        assert!(session.image_has_frame());
+        assert_eq!(session.image_dims(), (8, 8));
+        assert_eq!(
+            image_pixel_rgb(&session.image_frame, session.image_effective_format(), 0),
+            Some((0, 0, 128))
+        );
+
+        let mut jpeg = Vec::new();
+        image::DynamicImage::ImageRgb8(rgb)
+            .write_to(&mut std::io::Cursor::new(&mut jpeg), image::ImageFormat::Jpeg)
+            .unwrap();
+        session.clear_image();
+        session.image_feed(&jpeg);
+        assert!(session.image_has_frame());
+        assert_eq!(session.image_dims(), (8, 8));
     }

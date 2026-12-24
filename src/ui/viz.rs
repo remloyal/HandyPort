@@ -393,11 +393,13 @@ pub(crate) fn image_ui(ui: &mut Ui<'_>, session: &mut Session, pending_export_im
         .flex_wrap()
         .children(|ui| {
             ui.text("图像调试").text_sm().muted();
+            let compressed = session.image.format == ImageFormat::Compressed;
             ui.text("宽").text_sm().muted();
             if ui
                 .number_input(&mut session.image.width, 1..=1024)
                 .w(70)
                 .no_steppers()
+                .disabled(compressed)
                 .changed()
             {
                 config_changed = true;
@@ -407,6 +409,7 @@ pub(crate) fn image_ui(ui: &mut Ui<'_>, session: &mut Session, pending_export_im
                 .number_input(&mut session.image.height, 1..=1024)
                 .w(70)
                 .no_steppers()
+                .disabled(compressed)
                 .changed()
             {
                 config_changed = true;
@@ -417,11 +420,12 @@ pub(crate) fn image_ui(ui: &mut Ui<'_>, session: &mut Session, pending_export_im
                 (ImageFormat::Rgb565Be, "RGB565 大端"),
                 (ImageFormat::Rgb888, "RGB888"),
                 (ImageFormat::Bgr888, "BGR888"),
+                (ImageFormat::Compressed, "PNG/JPEG 自动"),
             ];
             if ui
                 .select(&mut session.image.format, &formats)
                 .w(128)
-                .tooltip("原始像素格式")
+                .tooltip("原始像素格式，或自动识别 PNG/JPEG 压缩图像")
                 .changed()
             {
                 config_changed = true;
@@ -443,24 +447,43 @@ pub(crate) fn image_ui(ui: &mut Ui<'_>, session: &mut Session, pending_export_im
                         .file_name("image.bmp"),
                 );
             }
-            let frame_size = session.image.frame_size();
-            let has_frame = frame_size > 0 && session.image_frame.len() >= frame_size;
-            ui.text(format!(
-                "帧大小 {} B；已缓存 {} B；{}",
-                frame_size,
-                session.image_buf_len(),
-                if has_frame { "已显示一帧" } else { "等待完整帧" }
-            ))
-            .text_sm()
-            .muted();
+            if session.image.format == ImageFormat::Compressed {
+                let (w, h) = session.image_dims();
+                ui.text(format!(
+                    "已缓存 {} B；{}",
+                    session.image_buf_len(),
+                    if session.image_has_frame() {
+                        format!("已解码 {w}×{h}")
+                    } else {
+                        "等待完整图像".to_string()
+                    }
+                ))
+                .text_sm()
+                .muted();
+            } else {
+                let frame_size = session.image.frame_size();
+                let has_frame = frame_size > 0 && session.image_frame.len() >= frame_size;
+                ui.text(format!(
+                    "帧大小 {} B；已缓存 {} B；{}",
+                    frame_size,
+                    session.image_buf_len(),
+                    if has_frame { "已显示一帧" } else { "等待完整帧" }
+                ))
+                .text_sm()
+                .muted();
+            }
         });
     if config_changed {
         session.clear_image();
     }
 
     let frame = &session.image_frame;
-    let image = session.image.clone();
-    let frame_size = image.frame_size();
+    let format = session.image_effective_format();
+    let (image_w, image_h) = session.image_dims();
+    let compressed = session.image.format == ImageFormat::Compressed;
+    let frame_size = (image_w as usize)
+        .saturating_mul(image_h as usize)
+        .saturating_mul(format.bytes_per_pixel());
     ui.canvas(Sizing::FILL, Sizing::FILL).paint(|p| {
         let (w, h) = p.size();
         let theme = *p.theme();
@@ -469,19 +492,23 @@ pub(crate) fn image_ui(ui: &mut Ui<'_>, session: &mut Session, pending_export_im
             || h <= 2.0
             || frame_size == 0
             || frame.len() < frame_size
-            || image.width == 0
-            || image.height == 0
+            || image_w == 0
+            || image_h == 0
         {
             p.text(
                 Font::ui(12.0),
                 (10.0, 10.0),
-                "等待图像数据（按 宽 × 高 × 每像素字节数 接收原始帧）",
+                if compressed {
+                    "等待图像数据（自动识别完整 PNG/JPEG 帧并解码）"
+                } else {
+                    "等待图像数据（按 宽 × 高 × 每像素字节数 接收原始帧）"
+                },
                 theme.muted_foreground,
             );
             return;
         }
-        let width = image.width as usize;
-        let height = image.height as usize;
+        let width = image_w as usize;
+        let height = image_h as usize;
         let scale = (w / width as f32).min(h / height as f32).max(0.01);
         let display_w = width as f32 * scale;
         let display_h = height as f32 * scale;
@@ -495,7 +522,7 @@ pub(crate) fn image_ui(ui: &mut Ui<'_>, session: &mut Session, pending_export_im
             let mut x = 0usize;
             while x < width {
                 let pixel = y * width + x;
-                if let Some((r, g, b)) = image_pixel_rgb(frame, image.format, pixel) {
+                if let Some((r, g, b)) = image_pixel_rgb(frame, format, pixel) {
                     let color =
                         cpui::Color::hex(((r as u32) << 16) | ((g as u32) << 8) | b as u32);
                     p.rect(

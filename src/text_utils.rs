@@ -352,3 +352,24 @@ pub fn encode_text(text: &str, encoding: EncodingKind) -> Vec<u8> {
         }
     }
 }
+
+/// 在字节流中查找 PNG 或 JPEG 起始位置，返回 (偏移, 是否 JPEG)。
+pub(crate) fn find_image_start(buf: &[u8]) -> Option<(usize, bool)> {
+    const PNG_SIG: &[u8] = b"\x89PNG\r\n\x1a\n";
+    let png = find_subslice(buf, PNG_SIG).map(|pos| (pos, false));
+    let jpeg = find_subslice(buf, &[0xFF, 0xD8]).map(|pos| (pos, true));
+    match (png, jpeg) {
+        (Some(a), Some(b)) => Some(if a.0 <= b.0 { a } else { b }),
+        (a, b) => a.or(b),
+    }
+}
+
+/// 查找完整图像帧的结束位置（PNG 到 IEND 块结束，JPEG 到 EOI 标记）。
+pub(crate) fn find_image_end(buf: &[u8], jpeg: bool) -> Option<usize> {
+    if jpeg {
+        find_subslice(&buf[2..], &[0xFF, 0xD9]).map(|pos| pos + 4)
+    } else {
+        find_subslice(buf, b"IEND").map(|pos| pos + 8).filter(|end| *end <= buf.len())
+
+    }
+}

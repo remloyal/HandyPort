@@ -81,6 +81,20 @@ impl Default for CustomConfig {
     }
 }
 
+/// 自动应答规则：收到匹配内容时自动回复。
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AutoReplyRule {
+    pub enabled: bool,
+    /// 关键字（忽略大小写子串匹配），或以 `re:` 开头的正则。
+    pub pattern: String,
+    /// 回复内容：文本（追加当前行尾）或 HEX。
+    pub reply: String,
+    pub hex: bool,
+    /// 匹配后延迟多少毫秒发送。
+    pub delay_ms: u32,
+}
+
 /// 数据可视化模式（对应纸飞机的数据可视化菜单）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum VizMode {
@@ -98,6 +112,8 @@ pub enum ImageFormat {
     Rgb565Be,
     Rgb888,
     Bgr888,
+    /// PNG/JPEG 压缩流：自动识别完整帧并解码为 RGB888。
+    Compressed,
 }
 
 impl ImageFormat {
@@ -105,7 +121,7 @@ impl ImageFormat {
         match self {
             ImageFormat::Gray8 => 1,
             ImageFormat::Rgb565 | ImageFormat::Rgb565Be => 2,
-            ImageFormat::Rgb888 | ImageFormat::Bgr888 => 3,
+            ImageFormat::Rgb888 | ImageFormat::Bgr888 | ImageFormat::Compressed => 3,
         }
     }
 }
@@ -130,6 +146,9 @@ impl Default for ImageConfig {
 
 impl ImageConfig {
     pub fn frame_size(&self) -> usize {
+        if self.format == ImageFormat::Compressed {
+            return 0;
+        }
         let pixels = (self.width as usize).saturating_mul(self.height as usize);
         pixels.saturating_mul(self.format.bytes_per_pixel())
     }
@@ -168,6 +187,15 @@ pub fn image_pixel_rgb(frame: &[u8], format: ImageFormat, pixel: usize) -> Optio
                 *frame.get(base + 2)?,
                 *frame.get(base + 1)?,
                 *frame.get(base)?,
+            ))
+        }
+        // 压缩流解码后统一存为 RGB888
+        ImageFormat::Compressed => {
+            let base = pixel * 3;
+            Some((
+                *frame.get(base)?,
+                *frame.get(base + 1)?,
+                *frame.get(base + 2)?,
             ))
         }
     }

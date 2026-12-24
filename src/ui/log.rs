@@ -230,6 +230,9 @@ pub(crate) fn log_ui(ui: &mut Ui<'_>, session: &mut Session, pending_import: &mu
             {
                 display_dirty = true;
             }
+            ui.checkbox(&mut session.keyword_notify, "提示")
+                .tooltip("收到匹配高亮关键字的 RX 数据时发出提示音并闪烁任务栏")
+                .changed();
             ui.vertical_separator();
             let pause_label = if session.paused { "继续" } else { "暂停" };
             if ui
