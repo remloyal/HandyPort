@@ -302,6 +302,14 @@ pub(crate) fn send_ui(
                         }
                         session.history_index = selected;
                     }
+                    if ui
+                        .button("管理")
+                        .small()
+                        .tooltip("搜索、使用或删除发送历史")
+                        .clicked()
+                    {
+                        ui.open_dialog("history");
+                    }
 
                     ui.vertical_separator();
                     // 循环发送：独立功能，单行时重复当前内容，多行批量时逐条轮发

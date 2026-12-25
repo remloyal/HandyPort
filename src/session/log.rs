@@ -63,6 +63,67 @@ impl Session {
         Ok(self.rows.len())
     }
 
+    /// 生成带样式的独立 HTML 日志，便于在浏览器中查看或分享。
+    pub fn export_log_html(&self) -> String {
+        let mut out = String::with_capacity(self.rows.len() * 96 + 1024);
+        out.push_str("<!DOCTYPE html>
+<html lang=\"zh-CN\">
+<head>
+<meta charset=\"utf-8\">
+<title>");
+        out.push_str(&html_escape(&self.title));
+        out.push_str(" - 串口日志</title>
+<style>");
+        out.push_str(
+            "body{margin:0;background:#18181b;color:#e4e4e7;font:13px/1.55 Consolas,'Cascadia Mono',monospace}             header{padding:12px 16px;border-bottom:1px solid #2e2e33;color:#a1a1aa;font-family:system-ui,sans-serif}             h1{font-size:15px;margin:0 0 4px;color:#f4f4f5}             .log{padding:10px 16px 24px}             .row{padding:1px 6px;white-space:pre-wrap;word-break:break-all;border-radius:4px}             .rx{color:#e4e4e7}.tx{color:#60a5fa}.note{color:#a1a1aa}.error{color:#f87171}             .hl-red{color:#f87171}.hl-orange{color:#fb923c}.hl-yellow{color:#fbbf24}             .hl-green{color:#4ade80}.hl-blue{color:#60a5fa}.hl-purple{color:#c084fc}.hl-cyan{color:#22d3ee}             .hl-red,.hl-orange,.hl-yellow,.hl-green,.hl-blue,.hl-purple,.hl-cyan{background:rgba(255,255,255,.05)}",
+        );
+        out.push_str("</style>
+</head>
+<body>
+<header><h1>");
+        out.push_str(&html_escape(&self.title));
+        out.push_str("</h1><div>导出时间: ");
+        out.push_str(&Local::now().format("%Y-%m-%d %H:%M:%S").to_string());
+        out.push_str(&format!(
+            " · 共 {} 行 · RX {} B · TX {} B</div></header>
+<div class=\"log\">
+",
+            self.rows.len(),
+            self.rx_bytes,
+            self.tx_bytes
+        ));
+        for row in &self.rows {
+            let kind = match row.kind {
+                EntryKind::Rx => "rx",
+                EntryKind::Tx => "tx",
+                EntryKind::Note => "note",
+                EntryKind::Error => "error",
+            };
+            let class = if let Some(color) = row.highlight_color {
+                format!("{kind} hl-{}", color.token())
+            } else if row.highlight {
+                format!("{kind} hl-yellow")
+            } else {
+                kind.to_string()
+            };
+            out.push_str(&format!(
+                "<div class=\"row {class}\">{}</div>
+",
+                html_escape(&row.text)
+            ));
+        }
+        out.push_str("</div>
+</body>
+</html>
+");
+        out
+    }
+
+    pub fn save_log_html(&self, path: &Path) -> Result<usize, String> {
+        std::fs::write(path, self.export_log_html().as_bytes()).map_err(|e| e.to_string())?;
+        Ok(self.rows.len())
+    }
+
     /// 当前显示日志的纯文本（保存与一键上传共用）。
     pub fn export_log_text(&self) -> String {
         let mut out = String::with_capacity(self.rows.iter().map(|r| r.text.len() + 2).sum());

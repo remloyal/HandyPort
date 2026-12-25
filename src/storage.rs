@@ -169,6 +169,14 @@ impl SendHistory {
         fs::write(path, out.as_bytes()).map_err(|e| e.to_string())
     }
 
+    /// 删除指定索引的历史记录并落盘。
+    pub fn remove(&mut self, index: usize) {
+        if index < self.entries.len() {
+            self.entries.remove(index);
+            let _ = self.persist();
+        }
+    }
+
     /// 清空全部发送历史并落盘。
     pub fn clear(&mut self) {
         self.entries.clear();

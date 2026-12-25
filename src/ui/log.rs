@@ -8,6 +8,7 @@ pub(crate) fn receive_toolbar_ui(
     ui: &mut Ui<'_>,
     session: &mut Session,
     pending_save: &mut Option<usize>,
+    pending_html: &mut Option<usize>,
     share: &mut Option<LogShare>,
     upload_url: &mut String,
 ) {
@@ -83,6 +84,20 @@ pub(crate) fn receive_toolbar_ui(
                     FileDialog::save_file()
                         .filter("文本日志", &["txt", "log"])
                         .file_name("serial_log.txt"),
+                );
+            }
+            if ui
+                .button("HTML")
+                .small()
+                .tooltip("导出带样式的独立 HTML 日志")
+                .clicked()
+            {
+                *pending_html = Some(session.id);
+                ui.show_file_dialog(
+                    "export_html",
+                    FileDialog::save_file()
+                        .filter("HTML 网页", &["html", "htm"])
+                        .file_name("serial_log.html"),
                 );
             }
             if ui

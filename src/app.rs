@@ -16,6 +16,7 @@ use crate::transport::{HidEntry, PortEntry, WakeSlot, list_ports};
 use crate::ui::connection::{connection_ui, refresh_hid};
 use crate::ui::auto_reply::auto_reply_dialog_ui;
 use crate::ui::highlight::highlight_dialog_ui;
+use crate::ui::history::history_dialog_ui;
 use crate::ui::script::script_dialog_ui;
 use crate::ui::settings::settings_ui;
 use crate::ui::log::{log_ui, receive_toolbar_ui};
@@ -54,12 +55,14 @@ pub struct App {
     hid: HidPanel,
     wake: WakeSlot,
     pending_save: Option<usize>,
+    pending_export_html: Option<usize>,
     pending_send_file: Option<usize>,
     pending_export_csv: Option<usize>,
     pending_export_image: Option<usize>,
     pending_import: Option<usize>,
     share: Option<LogShare>,
     pub(crate) send_history: SendHistory,
+    pub(crate) history_search: String,
     pub(crate) upload_url: String,
     pub(crate) appearance_choice: u8,
     pub(crate) theme_accent: String,
@@ -71,6 +74,7 @@ pub struct App {
     fullscreen: bool,
     pub(crate) titlebar_dark: Option<bool>,
     appearance_applied: Option<u8>,
+    accent_applied: Option<String>,
     topmost_applied: Option<bool>,
     persist_snapshot: String,
     persist_dirty: Option<Instant>,
@@ -191,9 +195,17 @@ fn system_prefers_dark() -> bool {
     false
 }
 
-/// 立即刷新 Windows 原生标题栏的深色/浅色状态（否则切换后要等窗口重新激活才变化）。
+/// cpui 颜色转 Windows COLORREF（0x00BBGGRR）。
+fn colorref(color: cpui::Color) -> u32 {
+    let r = (color.r.clamp(0.0, 1.0) * 255.0).round() as u32;
+    let g = (color.g.clamp(0.0, 1.0) * 255.0).round() as u32;
+    let b = (color.b.clamp(0.0, 1.0) * 255.0).round() as u32;
+    r | (g << 8) | (b << 16)
+}
+
+/// 立即刷新 Windows 原生标题栏的深色/浅色状态与配色（否则切换后要等窗口重新激活才变化）。
 #[cfg(windows)]
-pub(crate) fn apply_windows_titlebar(ui: &Ui<'_>, dark: bool) {
+pub(crate) fn apply_windows_titlebar(ui: &Ui<'_>, dark: bool, accent: &str) {
     use cpui::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
     #[link(name = "dwmapi")]
@@ -254,6 +266,20 @@ pub(crate) fn apply_windows_titlebar(ui: &Ui<'_>, dark: bool) {
                 break;
             }
         }
+        // Windows 11：标题栏背景/文字/边框跟随主题配色（旧系统调用失败会自动忽略）
+        let theme = styled_theme(dark, accent);
+        for (attribute, value) in [
+            (35u32, colorref(theme.background)),
+            (36u32, colorref(theme.foreground)),
+            (34u32, colorref(theme.border)),
+        ] {
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                attribute,
+                &value as *const u32 as *const core::ffi::c_void,
+                4,
+            );
+        }
         // 强制非客户区立即重绘
         SetWindowPos(
             hwnd,
@@ -274,7 +300,7 @@ pub(crate) fn apply_windows_titlebar(ui: &Ui<'_>, dark: bool) {
 }
 
 #[cfg(not(windows))]
-pub(crate) fn apply_windows_titlebar(_ui: &Ui<'_>, _dark: bool) {}
+pub(crate) fn apply_windows_titlebar(_ui: &Ui<'_>, _dark: bool, _accent: &str) {}
 
 impl Default for App {
     fn default() -> Self {
@@ -298,12 +324,14 @@ impl Default for App {
             hid: HidPanel::default(),
             wake: Arc::new(Mutex::new(None)),
             pending_save: None,
+            pending_export_html: None,
             pending_send_file: None,
             pending_export_csv: None,
             pending_export_image: None,
             pending_import: None,
             share: None,
             send_history: SendHistory::load(),
+            history_search: String::new(),
             upload_url: config.upload_url,
             appearance_choice,
             theme_accent: config.theme_accent,
@@ -315,6 +343,7 @@ impl Default for App {
             fullscreen: false,
             titlebar_dark: None,
             appearance_applied: None,
+            accent_applied: None,
             topmost_applied: None,
             persist_snapshot: String::new(),
             persist_dirty: None,
@@ -641,6 +670,7 @@ impl App {
         let hid = &mut self.hid;
         let wake = &self.wake;
         let pending_save = &mut self.pending_save;
+        let pending_export_html = &mut self.pending_export_html;
         let share = &mut self.share;
         let history = &mut self.send_history;
         let upload_url = &mut self.upload_url;
@@ -701,7 +731,7 @@ impl App {
             VizMode::Spectrum => spectrum_ui(ui, session),
             VizMode::Image => image_ui(ui, session, pending_export_image),
         }
-        receive_toolbar_ui(ui, session, pending_save, share, upload_url);
+        receive_toolbar_ui(ui, session, pending_save, pending_export_html, share, upload_url);
         if session.protocol == Protocol::Custom {
             custom_ui(ui, session);
         }
@@ -735,10 +765,12 @@ impl cpui::App for App {
         let dark = target_dark(self.appearance_choice);
         if self.appearance_applied != Some(self.appearance_choice)
             || self.titlebar_dark != Some(dark)
+            || self.accent_applied.as_deref() != Some(self.theme_accent.as_str())
         {
             self.appearance_applied = Some(self.appearance_choice);
             self.titlebar_dark = Some(dark);
-            apply_windows_titlebar(ui, dark);
+            self.accent_applied = Some(self.theme_accent.clone());
+            apply_windows_titlebar(ui, dark, &self.theme_accent);
         }
         // 仅在置顶状态变化时通知 cpui，避免每帧 SetWindowPos 干扰标题栏重绘
         if self.topmost_applied != Some(self.always_on_top) {
@@ -746,7 +778,7 @@ impl cpui::App for App {
             ui.set_always_on_top(self.always_on_top);
             let dark = target_dark(self.appearance_choice);
             self.titlebar_dark = Some(dark);
-            apply_windows_titlebar(ui, dark);
+            apply_windows_titlebar(ui, dark, &self.theme_accent);
         }
         if let Ok(mut slot) = self.wake.lock() {
             *slot = Some(ui.waker());
@@ -834,6 +866,31 @@ impl cpui::App for App {
                         }
                         Err(e) => {
                             let message = format!("保存日志失败: {e}");
+                            session.push_note(message.clone(), EntryKind::Error);
+                            session.toast = Some(message);
+                        }
+                    }
+                }
+            }
+        }
+
+        // 导出 HTML 日志对话框返回
+        let html_path = ui
+            .file_dialog_result("export_html")
+            .and_then(|paths| paths.first().cloned());
+        if let Some(path) = html_path {
+            if let Some(id) = self.pending_export_html.take() {
+                if let Some(session) = self.sessions.iter_mut().find(|s| s.id == id) {
+                    match session.save_log_html(&path) {
+                        Ok(count) => {
+                            session.push_note(
+                                format!("日志已导出 HTML: {}（{count} 行）", path.display()),
+                                EntryKind::Note,
+                            );
+                            session.toast = Some(format!("HTML 日志已导出（{count} 行）"));
+                        }
+                        Err(e) => {
+                            let message = format!("导出 HTML 日志失败: {e}");
                             session.push_note(message.clone(), EntryKind::Error);
                             session.toast = Some(message);
                         }
@@ -1001,6 +1058,12 @@ impl cpui::App for App {
             auto_reply_dialog_ui(ui, session);
             script_dialog_ui(ui, session);
             highlight_dialog_ui(ui, session);
+            history_dialog_ui(
+                ui,
+                &mut self.send_history,
+                session,
+                &mut self.history_search,
+            );
         }
 
         // 一次性提示（包含本帧交互与后台事件触发的提示）
@@ -1065,5 +1128,16 @@ impl cpui::App for App {
     fn close_requested(&mut self, _window: cpui::Window) -> bool {
         self.flush_state();
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn colorref_matches_windows_layout() {
+        assert_eq!(colorref(cpui::Color::hex(0x123456)), 0x563412);
+        assert_eq!(colorref(cpui::Color::hex(0xffffff)), 0xffffff);
     }
 }

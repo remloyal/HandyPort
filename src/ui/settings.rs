@@ -74,7 +74,7 @@ fn appearance_tab(ui: &mut Ui<'_>, app: &mut App) {
         // 立即刷新原生标题栏并持久化，避免需要切到后台再恢复才生效/重启丢失
         let dark = target_dark(app.appearance_choice);
         app.titlebar_dark = Some(dark);
-        apply_windows_titlebar(ui, dark);
+        apply_windows_titlebar(ui, dark, &app.theme_accent);
         app.persist_config();
     }
     ui.row()
@@ -95,6 +95,9 @@ fn appearance_tab(ui: &mut Ui<'_>, app: &mut App) {
                 .collect();
             if ui.select(&mut accent_idx, &accent_opts).w(96).changed() {
                 app.theme_accent = ACCENT_PRESETS[accent_idx as usize].0.to_string();
+                let dark = target_dark(app.appearance_choice);
+                app.titlebar_dark = Some(dark);
+                apply_windows_titlebar(ui, dark, &app.theme_accent);
                 app.persist_config();
             }
         });

@@ -3,6 +3,7 @@ use cpui::{Color, Theme};
 pub mod auto_reply;
 pub mod connection;
 pub mod highlight;
+pub mod history;
 pub mod log;
 pub mod script;
 pub mod settings;

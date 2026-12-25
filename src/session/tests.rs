@@ -652,3 +652,17 @@
         assert_eq!(session.rows[0].highlight_color, Some(HighlightColor::Red));
         assert!(session.rows[0].highlight);
     }
+    #[test]
+    fn html_export_escapes_and_colors() {
+        let mut session = Session::new(1, "会话 <1>".to_string());
+        session.log_keywords = "err:red".to_string();
+        session.push_entry(EntryKind::Rx, b"<tag> & \"q\" err".to_vec(), None);
+        session.push_note("note <x>", EntryKind::Note);
+        let html = session.export_log_html();
+        assert!(html.contains("会话 &lt;1&gt;"));
+        assert!(html.contains("&lt;tag&gt; &amp; &quot;q&quot; err"));
+        assert!(html.contains("class=\"row rx hl-red\""));
+        assert!(html.contains("class=\"row note\""));
+        assert!(html.contains("</html>"));
+        assert_eq!(html_escape("'"), "&#39;");
+    }

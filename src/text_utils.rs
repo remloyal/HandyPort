@@ -412,3 +412,19 @@ pub(crate) fn find_image_end(buf: &[u8], jpeg: bool) -> Option<usize> {
 
     }
 }
+
+/// 转义 HTML 特殊字符，用于日志导出。
+pub(crate) fn html_escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            other => out.push(other),
+        }
+    }
+    out
+}
