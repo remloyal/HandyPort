@@ -184,6 +184,10 @@ pub struct Config {
     pub appearance: String,
     /// 日志时间戳格式（chrono strftime）。
     pub timestamp_format: String,
+    /// 主题强调色预设名。
+    pub theme_accent: String,
+    /// 窗口是否始终置顶。
+    pub always_on_top: bool,
 }
 
 impl Default for Config {
@@ -192,6 +196,8 @@ impl Default for Config {
             upload_url: String::new(),
             appearance: "dark".to_string(),
             timestamp_format: "%Y-%m-%d %H:%M:%S%.3f".to_string(),
+            theme_accent: "default".to_string(),
+            always_on_top: false,
         }
     }
 }
@@ -213,6 +219,10 @@ impl Config {
                     if !value.is_empty() {
                         config.timestamp_format = value.to_string();
                     }
+                } else if let Some(value) = line.strip_prefix("theme_accent=") {
+                    config.theme_accent = value.trim().to_string();
+                } else if let Some(value) = line.strip_prefix("always_on_top=") {
+                    config.always_on_top = value.trim() == "1" || value.trim() == "true";
                 }
             }
         }
@@ -227,10 +237,12 @@ impl Config {
         fs::write(
             path,
             format!(
-                "upload_url={}\nappearance={}\ntimestamp_format={}\n",
+                "upload_url={}\nappearance={}\ntimestamp_format={}\ntheme_accent={}\nalways_on_top={}\n",
                 self.upload_url.trim(),
                 self.appearance,
-                self.timestamp_format.trim()
+                self.timestamp_format.trim(),
+                self.theme_accent.trim(),
+                u8::from(self.always_on_top)
             ),
         )
         .map_err(|e| e.to_string())

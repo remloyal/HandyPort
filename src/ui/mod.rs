@@ -5,6 +5,7 @@ pub mod connection;
 pub mod highlight;
 pub mod log;
 pub mod script;
+pub mod settings;
 pub mod send;
 pub mod viz;
 

@@ -3,12 +3,10 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use chrono::Local;
 use cpui::{Appearance, Key, Shortcut, Ui};
 
 use crate::session::{
-    DEFAULT_TIME_FORMAT, EntryKind, Kind, Protocol, Session, Status, TIME_FORMAT_PRESETS, VizMode,
-    format_timestamp, is_valid_time_format,
+    DEFAULT_TIME_FORMAT, EntryKind, Kind, Protocol, Session, Status, VizMode, is_valid_time_format,
 };
 use crate::share::LogShare;
 use crate::storage::{
@@ -19,6 +17,7 @@ use crate::ui::connection::{connection_ui, refresh_hid};
 use crate::ui::auto_reply::auto_reply_dialog_ui;
 use crate::ui::highlight::highlight_dialog_ui;
 use crate::ui::script::script_dialog_ui;
+use crate::ui::settings::settings_ui;
 use crate::ui::log::{log_ui, receive_toolbar_ui};
 use crate::ui::selection_background;
 use crate::ui::send::{custom_ui, modbus_ui, send_ui};
@@ -60,21 +59,26 @@ pub struct App {
     pending_export_image: Option<usize>,
     pending_import: Option<usize>,
     share: Option<LogShare>,
-    send_history: SendHistory,
-    upload_url: String,
-    appearance_choice: u8,
-    time_format: String,
+    pub(crate) send_history: SendHistory,
+    pub(crate) upload_url: String,
+    pub(crate) appearance_choice: u8,
+    pub(crate) theme_accent: String,
+    pub(crate) always_on_top: bool,
+    pub(crate) settings_tab: u8,
+    pub(crate) time_format: String,
     commands: Vec<(String, String)>,
     send_collapsed: bool,
     fullscreen: bool,
-    titlebar_dark: Option<bool>,
+    pub(crate) titlebar_dark: Option<bool>,
+    appearance_applied: Option<u8>,
+    topmost_applied: Option<bool>,
     persist_snapshot: String,
     persist_dirty: Option<Instant>,
     next_port_scan: Option<Instant>,
     next_hid_scan: Option<Instant>,
 }
 
-fn appearance_from_choice(choice: u8) -> Appearance {
+pub(crate) fn appearance_from_choice(choice: u8) -> Appearance {
     match choice {
         1 => Appearance::Light,
         2 => Appearance::System,
@@ -91,7 +95,50 @@ fn appearance_name(choice: u8) -> &'static str {
 }
 
 /// 当前选择应使用的深色/浅色（跟随系统时读取 Windows 个性化设置）。
-fn target_dark(choice: u8) -> bool {
+pub(crate) const ACCENT_PRESETS: [(&str, &str, u32); 8] = [
+    ("default", "默认", 0),
+    ("blue", "蓝色", 0x3b82f6),
+    ("green", "绿色", 0x16a34a),
+    ("purple", "紫色", 0x7c3aed),
+    ("orange", "橙色", 0xf97316),
+    ("cyan", "青色", 0x0891b2),
+    ("rose", "玫红", 0xe11d48),
+    ("indigo", "靛蓝", 0x4f46e5),
+];
+
+fn styled_theme(dark: bool, accent: &str) -> cpui::Theme {
+    let mut theme = if dark {
+        cpui::Theme::dark()
+    } else {
+        cpui::Theme::light()
+    };
+    if let Some((_, _, hex)) = ACCENT_PRESETS
+        .iter()
+        .find(|(key, _, hex)| *key == accent && *hex != 0)
+    {
+        let accent = cpui::Color::hex(*hex);
+        theme = theme.with_accent(accent);
+        // 用强调色轻微染背景/表面/边框，让整体配色在浅色和深色下都更明显
+        let dark = theme.is_dark();
+        theme.background = theme
+            .background
+            .mix(accent, if dark { 0.10 } else { 0.07 });
+        theme.surface = theme.surface.mix(accent, if dark { 0.12 } else { 0.09 });
+        theme.muted = theme.muted.mix(accent, if dark { 0.18 } else { 0.14 });
+        theme.secondary = theme
+            .secondary
+            .mix(accent, if dark { 0.15 } else { 0.12 });
+        theme.border = theme.border.mix(accent, if dark { 0.28 } else { 0.24 });
+        theme.border_strong = theme
+            .border_strong
+            .mix(accent, if dark { 0.38 } else { 0.34 });
+        theme.selection = accent.alpha(if dark { 0.38 } else { 0.30 });
+        theme.ring = accent.alpha(0.35);
+    }
+    theme
+}
+
+pub(crate) fn target_dark(choice: u8) -> bool {
     match choice {
         0 => true,
         1 => false,
@@ -146,7 +193,7 @@ fn system_prefers_dark() -> bool {
 
 /// 立即刷新 Windows 原生标题栏的深色/浅色状态（否则切换后要等窗口重新激活才变化）。
 #[cfg(windows)]
-fn apply_windows_titlebar(ui: &Ui<'_>, dark: bool) {
+pub(crate) fn apply_windows_titlebar(ui: &Ui<'_>, dark: bool) {
     use cpui::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
     #[link(name = "dwmapi")]
@@ -227,7 +274,7 @@ fn apply_windows_titlebar(ui: &Ui<'_>, dark: bool) {
 }
 
 #[cfg(not(windows))]
-fn apply_windows_titlebar(_ui: &Ui<'_>, _dark: bool) {}
+pub(crate) fn apply_windows_titlebar(_ui: &Ui<'_>, _dark: bool) {}
 
 impl Default for App {
     fn default() -> Self {
@@ -259,11 +306,16 @@ impl Default for App {
             send_history: SendHistory::load(),
             upload_url: config.upload_url,
             appearance_choice,
+            theme_accent: config.theme_accent,
+            always_on_top: config.always_on_top,
+            settings_tab: 0,
             time_format,
             commands: load_commands(),
             send_collapsed: false,
             fullscreen: false,
             titlebar_dark: None,
+            appearance_applied: None,
+            topmost_applied: None,
             persist_snapshot: String::new(),
             persist_dirty: None,
             next_port_scan: None,
@@ -346,11 +398,13 @@ impl App {
         }
     }
 
-    fn persist_config(&self) {
+    pub(crate) fn persist_config(&self) {
         let _ = Config {
             upload_url: self.upload_url.trim().to_string(),
             appearance: appearance_name(self.appearance_choice).to_string(),
             timestamp_format: self.effective_time_format(),
+            theme_accent: self.theme_accent.clone(),
+            always_on_top: self.always_on_top,
         }
         .save();
     }
@@ -440,9 +494,23 @@ impl App {
                     self.close_session(id);
                 }
                 ui.separator();
-                if ui.button("设置").small().w_fill().clicked() {
-                    ui.open_dialog("settings");
-                }
+                ui.row().w_fill().gap(6.0).children(|ui| {
+                    let topmost = self.always_on_top;
+                    if ui
+                        .button(if topmost { "取消置顶" } else { "置顶" })
+                        .small()
+                        .w_fill()
+                        .when(topmost, |button| button.primary())
+                        .tooltip("Alt+T：窗口始终保持在最前")
+                        .clicked()
+                    {
+                        self.always_on_top = !self.always_on_top;
+                        self.persist_config();
+                    }
+                    if ui.button("设置").small().w_fill().clicked() {
+                        ui.open_dialog("settings");
+                    }
+                });
             });
     }
 
@@ -484,6 +552,10 @@ impl App {
         if ui.shortcut_pressed(Shortcut::new('q').alt()) {
             self.fullscreen = !self.fullscreen;
             ui.set_fullscreen(self.fullscreen);
+        }
+        if ui.shortcut_pressed(Shortcut::new('t').alt()) {
+            self.always_on_top = !self.always_on_top;
+            self.persist_config();
         }
         if ui.shortcut_pressed(Shortcut::new('w').alt()) {
             if let Some(session) = self.sessions.get_mut(idx) {
@@ -649,134 +721,30 @@ impl App {
         }
     }
 
-    fn settings_ui(&mut self, ui: &mut Ui<'_>) {
-        let mut save = false;
-        let danger = ui.theme().danger;
-        ui.dialog("settings").title("设置").children(|ui| {
-            ui.text("外观").text_sm().muted();
-            let themes = [(0u8, "深色"), (1, "浅色"), (2, "跟随系统")];
-            if ui
-                .select(&mut self.appearance_choice, &themes)
-                .w(120)
-                .changed()
-            {
-                ui.set_appearance(appearance_from_choice(self.appearance_choice));
-                // 立即刷新原生标题栏并持久化，避免需要切到后台再恢复才生效/重启丢失
-                let dark = target_dark(self.appearance_choice);
-                self.titlebar_dark = Some(dark);
-                apply_windows_titlebar(ui, dark);
-                self.persist_config();
-            }
-            ui.text("时间戳格式").text_sm().muted();
-            let mut preset = TIME_FORMAT_PRESETS
-                .iter()
-                .position(|(_, format)| *format == self.time_format)
-                .map(|index| index as u8)
-                .unwrap_or(TIME_FORMAT_PRESETS.len() as u8);
-            let mut preset_options: Vec<(u8, String)> = TIME_FORMAT_PRESETS
-                .iter()
-                .enumerate()
-                .map(|(index, (label, _))| (index as u8, (*label).to_string()))
-                .collect();
-            preset_options.push((TIME_FORMAT_PRESETS.len() as u8, "自定义".to_string()));
-            if ui.select(&mut preset, &preset_options).w(230).changed() {
-                if let Some((_, format)) = TIME_FORMAT_PRESETS.get(preset as usize) {
-                    self.time_format = (*format).to_string();
-                    self.persist_config();
-                }
-            }
-            let response = ui
-                .text_input(&mut self.time_format)
-                .mono()
-                .w_fill()
-                .placeholder(DEFAULT_TIME_FORMAT)
-                .response();
-            if response.submitted() || response.lost_focus() {
-                self.time_format = self.time_format.trim().to_string();
-                if is_valid_time_format(&self.time_format) {
-                    self.persist_config();
-                }
-            }
-            if is_valid_time_format(&self.time_format) {
-                ui.text(format!(
-                    "示例: {}",
-                    format_timestamp(Local::now().timestamp_millis(), &self.time_format)
-                ))
-                .text_sm()
-                .muted();
-            } else {
-                ui.text("格式无效：请使用 chrono 时间格式，如 %Y-%m-%d %H:%M:%S%.3f")
-                    .text_sm()
-                    .text_color(danger);
-            }
-            ui.separator();
-            ui.text("上传接口").text_sm().muted();
-            let submitted = ui
-                .text_input(&mut self.upload_url)
-                .mono()
-                .w_fill()
-                .placeholder("https://example.com/api/upload（留空则使用局域网链接）")
-                .autofocus()
-                .submitted();
-            if submitted {
-                save = true;
-                ui.close_dialog("settings");
-            }
-            ui.text(
-                "配置接口后，“一键上传”会用 POST multipart/form-data 上传当前日志（字段名 file，文件名 serial_log.txt）；留空则生成局域网链接。",
-            )
-            .text_sm()
-            .muted();
-            ui.separator();
-            ui.text(format!(
-                "发送历史：{} 条（所有会话共享，已保存到本地）",
-                self.send_history.entries().len()
-            ))
-            .text_sm()
-            .muted();
-            if ui.button("清空发送历史").small().clicked() {
-                self.send_history.clear();
-            }
-            ui.text(format!("数据目录: {}", crate::storage::data_dir().display()))
-                .text_sm()
-                .muted();
-            ui.separator();
-            ui.text("快捷键").text_sm().muted();
-            for line in [
-                "Ctrl+Q 打开/关闭当前串口    Ctrl+T 收起/展开发送栏",
-                "Alt+Q 全屏    Alt+W 滚屏/固定",
-                "Alt+E HEX↔文本    Alt+D 时间戳↔时间",
-                "F2 格式化 JSON    F3 合并为一行    Ctrl+A 全选日志  Ctrl+C 复制选中日志",
-            ] {
-                ui.text(line).text_sm().muted();
-            }
-            ui.row()
-                .w_fill()
-                .gap(8.0)
-                .justify_end()
-                .children(|ui| {
-                    if ui.button("关闭").clicked() {
-                        ui.close_dialog("settings");
-                    }
-                    if ui.button("保存").primary().clicked() {
-                        save = true;
-                        ui.close_dialog("settings");
-                    }
-                });
-        });
-        if save {
-            self.upload_url = self.upload_url.trim().to_string();
-            self.persist_config();
-        }
-    }
+
 }
 
 impl cpui::App for App {
     fn ui(&mut self, ui: &mut Ui<'_>) {
         // 每帧按配置强制同步外观（含窗口标题栏明暗），避免启动时被系统主题覆盖
+        ui.set_themes(
+            styled_theme(false, &self.theme_accent),
+            styled_theme(true, &self.theme_accent),
+        );
         ui.set_appearance(appearance_from_choice(self.appearance_choice));
         let dark = target_dark(self.appearance_choice);
-        if self.titlebar_dark != Some(dark) {
+        if self.appearance_applied != Some(self.appearance_choice)
+            || self.titlebar_dark != Some(dark)
+        {
+            self.appearance_applied = Some(self.appearance_choice);
+            self.titlebar_dark = Some(dark);
+            apply_windows_titlebar(ui, dark);
+        }
+        // 仅在置顶状态变化时通知 cpui，避免每帧 SetWindowPos 干扰标题栏重绘
+        if self.topmost_applied != Some(self.always_on_top) {
+            self.topmost_applied = Some(self.always_on_top);
+            ui.set_always_on_top(self.always_on_top);
+            let dark = target_dark(self.appearance_choice);
             self.titlebar_dark = Some(dark);
             apply_windows_titlebar(ui, dark);
         }
@@ -1026,7 +994,7 @@ impl cpui::App for App {
             }
         }
 
-        self.settings_ui(ui);
+        settings_ui(ui, self);
         self.commands_dialog_ui(ui);
         let active_idx = self.active_index();
         if let Some(session) = self.sessions.get_mut(active_idx) {
