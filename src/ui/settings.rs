@@ -2,7 +2,8 @@ use chrono::Local;
 use cpui::{FileDialog, Ui};
 
 use crate::app::{
-    ACCENT_PRESETS, App, accent_label, apply_windows_titlebar, appearance_from_choice, target_dark,
+    ACCENT_PRESETS, App, accent_label, apply_windows_titlebar, appearance_from_choice,
+    color_to_hex, parse_hex_color, target_dark,
 };
 use crate::i18n::{Language, set_language, tr};
 use crate::session::{
@@ -83,7 +84,7 @@ fn appearance_tab(ui: &mut Ui<'_>, app: &mut App) {
         // 立即刷新原生标题栏并持久化，避免需要切到后台再恢复才生效/重启丢失
         let dark = target_dark(app.appearance_choice);
         app.titlebar_dark = Some(dark);
-        apply_windows_titlebar(ui, dark, &app.theme_accent);
+        apply_windows_titlebar(ui, dark, &app.theme_accent, &app.theme_accent_hex);
         app.persist_config();
     }
     ui.row()
@@ -118,10 +119,25 @@ fn appearance_tab(ui: &mut Ui<'_>, app: &mut App) {
                 app.theme_accent = ACCENT_PRESETS[accent_idx as usize].0.to_string();
                 let dark = target_dark(app.appearance_choice);
                 app.titlebar_dark = Some(dark);
-                apply_windows_titlebar(ui, dark, &app.theme_accent);
+                apply_windows_titlebar(ui, dark, &app.theme_accent, &app.theme_accent_hex);
                 app.persist_config();
             }
         });
+    if app.theme_accent == "custom" {
+        ui.row().w_fill().gap(8.0).items_center().children(|ui| {
+            ui.text(tr("自定义颜色", "Custom Color")).text_sm().muted();
+            let mut color = parse_hex_color(&app.theme_accent_hex)
+                .unwrap_or_else(|| cpui::Color::hex(0x3b82f6));
+            if ui.color_picker(&mut color).changed() {
+                app.theme_accent = "custom".to_string();
+                app.theme_accent_hex = color_to_hex(color);
+                let dark = target_dark(app.appearance_choice);
+                app.titlebar_dark = Some(dark);
+                apply_windows_titlebar(ui, dark, &app.theme_accent, &app.theme_accent_hex);
+                app.persist_config();
+            }
+        });
+    }
     ui.text(tr("时间戳格式", "Timestamp Format")).text_sm().muted();
     let mut preset = TIME_FORMAT_PRESETS
         .iter()

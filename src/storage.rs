@@ -209,6 +209,8 @@ pub struct Config {
     pub timestamp_format: String,
     /// 主题强调色预设名。
     pub theme_accent: String,
+    /// 自定义主题强调色（#rrggbb）。
+    pub theme_accent_hex: String,
     /// 窗口是否始终置顶。
     pub always_on_top: bool,
     /// 界面语言：zh / en。
@@ -230,6 +232,7 @@ impl Default for Config {
             appearance: "dark".to_string(),
             timestamp_format: "%Y-%m-%d %H:%M:%S%.3f".to_string(),
             theme_accent: "default".to_string(),
+            theme_accent_hex: "#3b82f6".to_string(),
             always_on_top: false,
             language: "zh".to_string(),
         }
@@ -255,6 +258,11 @@ impl Config {
                     }
                 } else if let Some(value) = line.strip_prefix("theme_accent=") {
                     config.theme_accent = value.trim().to_string();
+                } else if let Some(value) = line.strip_prefix("theme_accent_hex=") {
+                    let value = value.trim();
+                    if !value.is_empty() {
+                        config.theme_accent_hex = value.to_string();
+                    }
                 } else if let Some(value) = line.strip_prefix("always_on_top=") {
                     config.always_on_top = value.trim() == "1" || value.trim() == "true";
                 } else if let Some(value) = line.strip_prefix("language=") {
@@ -276,11 +284,12 @@ impl Config {
         fs::write(
             path,
             format!(
-                "upload_url={}\nappearance={}\ntimestamp_format={}\ntheme_accent={}\nalways_on_top={}\nlanguage={}\n",
+                "upload_url={}\nappearance={}\ntimestamp_format={}\ntheme_accent={}\ntheme_accent_hex={}\nalways_on_top={}\nlanguage={}\n",
                 self.upload_url.trim(),
                 self.appearance,
                 self.timestamp_format.trim(),
                 self.theme_accent.trim(),
+                self.theme_accent_hex.trim(),
                 u8::from(self.always_on_top),
                 self.language.trim()
             ),
@@ -388,6 +397,7 @@ mod tests {
         assert_eq!(config.appearance, "dark");
         assert_eq!(config.timestamp_format, "%Y-%m-%d %H:%M:%S%.3f");
         assert_eq!(config.theme_accent, "default");
+        assert_eq!(config.theme_accent_hex, "#3b82f6");
         assert!(!config.always_on_top);
         assert_eq!(config.language, "zh");
     }
@@ -406,7 +416,8 @@ mod tests {
                 upload_url: "https://example.com/upload".to_string(),
                 appearance: "light".to_string(),
                 timestamp_format: "%H:%M:%S".to_string(),
-                theme_accent: "blue".to_string(),
+                theme_accent: "custom".to_string(),
+                theme_accent_hex: "#12ab34".to_string(),
                 always_on_top: true,
                 language: "en".to_string(),
             },
@@ -421,7 +432,8 @@ mod tests {
         assert_eq!(back.config.upload_url, "https://example.com/upload");
         assert_eq!(back.config.appearance, "light");
         assert_eq!(back.config.timestamp_format, "%H:%M:%S");
-        assert_eq!(back.config.theme_accent, "blue");
+        assert_eq!(back.config.theme_accent, "custom");
+        assert_eq!(back.config.theme_accent_hex, "#12ab34");
         assert!(back.config.always_on_top);
         assert_eq!(back.config.language, "en");
         assert_eq!(back.state.sessions.len(), 2);

@@ -77,6 +77,7 @@ pub struct App {
     pub(crate) upload_url: String,
     pub(crate) appearance_choice: u8,
     pub(crate) theme_accent: String,
+    pub(crate) theme_accent_hex: String,
     pub(crate) always_on_top: bool,
     pub(crate) language: String,
     pub(crate) settings_tab: u8,
@@ -111,7 +112,7 @@ fn appearance_name(choice: u8) -> &'static str {
 }
 
 /// 当前选择应使用的深色/浅色（跟随系统时读取 Windows 个性化设置）。
-pub(crate) const ACCENT_PRESETS: [(&str, u32); 8] = [
+pub(crate) const ACCENT_PRESETS: [(&str, u32); 9] = [
     ("default", 0),
     ("blue", 0x3b82f6),
     ("green", 0x16a34a),
@@ -120,6 +121,7 @@ pub(crate) const ACCENT_PRESETS: [(&str, u32); 8] = [
     ("cyan", 0x0891b2),
     ("rose", 0xe11d48),
     ("indigo", 0x4f46e5),
+    ("custom", 0),
 ];
 
 pub(crate) fn accent_label(key: &str) -> &'static str {
@@ -131,21 +133,48 @@ pub(crate) fn accent_label(key: &str) -> &'static str {
         "cyan" => tr("青色", "Cyan"),
         "rose" => tr("玫红", "Rose"),
         "indigo" => tr("靛蓝", "Indigo"),
+        "custom" => tr("自定义", "Custom"),
         _ => tr("默认", "Default"),
     }
 }
 
-fn styled_theme(dark: bool, accent: &str) -> cpui::Theme {
+/// 解析 "#RRGGBB" 或 "RRGGBB" 颜色。
+pub(crate) fn parse_hex_color(text: &str) -> Option<cpui::Color> {
+    let hex = text.trim();
+    let hex = hex.strip_prefix('#').unwrap_or(hex);
+    if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    u32::from_str_radix(hex, 16).ok().map(cpui::Color::hex)
+}
+
+/// cpui 颜色转小写 "#rrggbb"。
+pub(crate) fn color_to_hex(color: cpui::Color) -> String {
+    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    format!(
+        "#{:02x}{:02x}{:02x}",
+        byte(color.r),
+        byte(color.g),
+        byte(color.b)
+    )
+}
+
+fn styled_theme(dark: bool, accent: &str, accent_hex: &str) -> cpui::Theme {
     let mut theme = if dark {
         cpui::Theme::dark()
     } else {
         cpui::Theme::light()
     };
-    if let Some((_, hex)) = ACCENT_PRESETS
-        .iter()
-        .find(|(key, hex)| *key == accent && *hex != 0)
-    {
-        let accent = cpui::Color::hex(*hex);
+    let accent = if accent == "custom" {
+        // 自定义颜色无效时回退到默认蓝色
+        Some(parse_hex_color(accent_hex).unwrap_or_else(|| cpui::Color::hex(0x3b82f6)))
+    } else {
+        ACCENT_PRESETS
+            .iter()
+            .find(|(key, hex)| *key == accent && *hex != 0)
+            .map(|(_, hex)| cpui::Color::hex(*hex))
+    };
+    if let Some(accent) = accent {
         theme = theme.with_accent(accent);
         // 用强调色轻微染背景/表面/边框，让整体配色在浅色和深色下都更明显
         let dark = theme.is_dark();
@@ -230,7 +259,7 @@ fn colorref(color: cpui::Color) -> u32 {
 
 /// 立即刷新 Windows 原生标题栏的深色/浅色状态与配色（否则切换后要等窗口重新激活才变化）。
 #[cfg(windows)]
-pub(crate) fn apply_windows_titlebar(ui: &Ui<'_>, dark: bool, accent: &str) {
+pub(crate) fn apply_windows_titlebar(ui: &Ui<'_>, dark: bool, accent: &str, accent_hex: &str) {
     use cpui::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
     #[link(name = "dwmapi")]
@@ -292,7 +321,7 @@ pub(crate) fn apply_windows_titlebar(ui: &Ui<'_>, dark: bool, accent: &str) {
             }
         }
         // Windows 11：标题栏背景/文字/边框跟随主题配色（旧系统调用失败会自动忽略）
-        let theme = styled_theme(dark, accent);
+        let theme = styled_theme(dark, accent, accent_hex);
         for (attribute, value) in [
             (35u32, colorref(theme.background)),
             (36u32, colorref(theme.foreground)),
@@ -325,7 +354,7 @@ pub(crate) fn apply_windows_titlebar(ui: &Ui<'_>, dark: bool, accent: &str) {
 }
 
 #[cfg(not(windows))]
-pub(crate) fn apply_windows_titlebar(_ui: &Ui<'_>, _dark: bool, _accent: &str) {}
+pub(crate) fn apply_windows_titlebar(_ui: &Ui<'_>, _dark: bool, _accent: &str, _accent_hex: &str) {}
 
 impl Default for App {
     fn default() -> Self {
@@ -369,6 +398,7 @@ impl Default for App {
             upload_url: config.upload_url,
             appearance_choice,
             theme_accent: config.theme_accent,
+            theme_accent_hex: config.theme_accent_hex,
             always_on_top: config.always_on_top,
             language,
             settings_tab: 0,
@@ -468,6 +498,7 @@ impl App {
             appearance: appearance_name(self.appearance_choice).to_string(),
             timestamp_format: self.effective_time_format(),
             theme_accent: self.theme_accent.clone(),
+            theme_accent_hex: self.theme_accent_hex.clone(),
             always_on_top: self.always_on_top,
             language: self.language.clone(),
         }
@@ -887,19 +918,20 @@ impl cpui::App for App {
     fn ui(&mut self, ui: &mut Ui<'_>) {
         // 每帧按配置强制同步外观（含窗口标题栏明暗），避免启动时被系统主题覆盖
         ui.set_themes(
-            styled_theme(false, &self.theme_accent),
-            styled_theme(true, &self.theme_accent),
+            styled_theme(false, &self.theme_accent, &self.theme_accent_hex),
+            styled_theme(true, &self.theme_accent, &self.theme_accent_hex),
         );
         ui.set_appearance(appearance_from_choice(self.appearance_choice));
         let dark = target_dark(self.appearance_choice);
+        let accent_key = format!("{}|{}", self.theme_accent, self.theme_accent_hex);
         if self.appearance_applied != Some(self.appearance_choice)
             || self.titlebar_dark != Some(dark)
-            || self.accent_applied.as_deref() != Some(self.theme_accent.as_str())
+            || self.accent_applied.as_deref() != Some(accent_key.as_str())
         {
             self.appearance_applied = Some(self.appearance_choice);
             self.titlebar_dark = Some(dark);
-            self.accent_applied = Some(self.theme_accent.clone());
-            apply_windows_titlebar(ui, dark, &self.theme_accent);
+            self.accent_applied = Some(accent_key);
+            apply_windows_titlebar(ui, dark, &self.theme_accent, &self.theme_accent_hex);
         }
         // 仅在置顶状态变化时通知 cpui，避免每帧 SetWindowPos 干扰标题栏重绘
         if self.topmost_applied != Some(self.always_on_top) {
@@ -907,7 +939,7 @@ impl cpui::App for App {
             ui.set_always_on_top(self.always_on_top);
             let dark = target_dark(self.appearance_choice);
             self.titlebar_dark = Some(dark);
-            apply_windows_titlebar(ui, dark, &self.theme_accent);
+            apply_windows_titlebar(ui, dark, &self.theme_accent, &self.theme_accent_hex);
         }
         if let Ok(mut slot) = self.wake.lock() {
             *slot = Some(ui.waker());
@@ -1257,6 +1289,7 @@ impl cpui::App for App {
                             _ => 0,
                         };
                         self.theme_accent = config.theme_accent;
+                        self.theme_accent_hex = config.theme_accent_hex;
                         self.always_on_top = config.always_on_top;
                         self.language = if config.language == "en" { "en" } else { "zh" }.to_string();
                         i18n::set_language(if self.language == "en" {
@@ -1487,5 +1520,25 @@ mod tests {
     fn colorref_matches_windows_layout() {
         assert_eq!(colorref(cpui::Color::hex(0x123456)), 0x563412);
         assert_eq!(colorref(cpui::Color::hex(0xffffff)), 0xffffff);
+    }
+
+    #[test]
+    fn hex_color_round_trips() {
+        for hex in ["#3b82f6", "#000000", "#ffffff", "#123456", "#abcdef"] {
+            let color = parse_hex_color(hex).unwrap();
+            assert_eq!(color_to_hex(color), hex);
+            assert_eq!(color_to_hex(parse_hex_color(&hex[1..]).unwrap()), hex);
+        }
+        assert_eq!(
+            parse_hex_color("3B82F6").map(color_to_hex).as_deref(),
+            Some("#3b82f6")
+        );
+    }
+
+    #[test]
+    fn hex_color_rejects_invalid_input() {
+        for bad in ["", "#", "12345", "#12345g", "red", "#1234567", "#-12345"] {
+            assert!(parse_hex_color(bad).is_none(), "{bad:?}");
+        }
     }
 }
