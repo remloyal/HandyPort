@@ -2,7 +2,8 @@ use cpui::{Color, FileDialog, Font, Rect, Sizing, Theme, Ui};
 
 use crate::i18n::tr;
 use crate::session::{
-    ImageFormat, Protocol, Session, curve_pan_by, curve_zoom_view, image_pixel_rgb,
+    ImageFormat, Protocol, Session, curve_pan_by, curve_zoom_view, image_pan_clamp,
+    image_pixel_rgb, image_scale, image_zoom_view,
 };
 use crate::spectrum::{SpectrumWindow, magnitude_spectrum_window};
 
@@ -655,7 +656,13 @@ pub(crate) fn spectrum_ui(
     });
 }
 
-pub(crate) fn image_ui(ui: &mut Ui<'_>, session: &mut Session, pending_export_image: &mut Option<usize>) {
+pub(crate) fn image_ui(
+    ui: &mut Ui<'_>,
+    session: &mut Session,
+    pending_export_image: &mut Option<usize>,
+    pending_export_image_png: &mut Option<usize>,
+    pending_export_image_original: &mut Option<usize>,
+) {
     let mut config_changed = false;
     ui.row()
         .w_fill()
@@ -724,38 +731,89 @@ pub(crate) fn image_ui(ui: &mut Ui<'_>, session: &mut Session, pending_export_im
                         .file_name("image.bmp"),
                 );
             }
-            if session.image.format == ImageFormat::Compressed {
-                let (w, h) = session.image_dims();
-                ui.text(format!(
-                    "{} {} B; {}",
-                    tr("已缓存", "Buffered"),
-                    session.image_buf_len(),
-                    if session.image_has_frame() {
-                        format!("{} {w}×{h}", tr("已解码", "decoded"))
-                    } else {
-                        tr("等待完整图像", "waiting for full image").to_string()
-                    }
+            if ui
+                .button("PNG")
+                .small()
+                .tooltip(tr(
+                    "把当前图像帧保存为 PNG 文件",
+                    "Save the current image frame as a PNG file",
                 ))
-                .text_sm()
-                .muted();
-            } else {
-                let frame_size = session.image.frame_size();
-                let has_frame = frame_size > 0 && session.image_frame.len() >= frame_size;
-                ui.text(format!(
-                    "{} {} B; {} {} B; {}",
-                    tr("帧大小", "Frame size"),
-                    frame_size,
-                    tr("已缓存", "buffered"),
-                    session.image_buf_len(),
-                    if has_frame {
-                        tr("已显示一帧", "one frame shown")
-                    } else {
-                        tr("等待完整帧", "waiting for full frame")
-                    }
-                ))
-                .text_sm()
-                .muted();
+                .clicked()
+            {
+                *pending_export_image_png = Some(session.id);
+                ui.show_file_dialog(
+                    "export_image_png",
+                    FileDialog::save_file()
+                        .filter(tr("PNG 图像", "PNG images"), &["png"])
+                        .file_name("image.png"),
+                );
             }
+            if compressed
+                && session.image_original.is_some()
+                && ui
+                    .button(tr("保存原图", "Save Original"))
+                    .small()
+                    .tooltip(tr(
+                        "保存压缩图像解码前的原始 PNG/JPEG 数据",
+                        "Save the original PNG/JPEG data before decoding",
+                    ))
+                    .clicked()
+            {
+                *pending_export_image_original = Some(session.id);
+                ui.show_file_dialog(
+                    "export_image_original",
+                    FileDialog::save_file()
+                        .filter(tr("图像文件", "Image files"), &["jpg", "jpeg", "png"])
+                        .file_name("image.jpg"),
+                );
+            }
+            if ui.button(tr("重置视图", "Reset View")).small().clicked() {
+                session.image_zoom = 1.0;
+                session.image_pan = (0.0, 0.0);
+                session.image_drag = None;
+            }
+            if (session.image_zoom - 1.0).abs() > 0.01 {
+                ui.text(format!("×{:.1}", session.image_zoom))
+                    .text_sm()
+                    .mono();
+            }
+            ui.text(tr(
+                "滚轮缩放 · 拖动平移 · 双击重置",
+                "Scroll to zoom · Drag to pan · Double-click to reset",
+            ))
+            .text_sm()
+            .muted();
+            let (w, h) = session.image_dims();
+            let mut status = format!(
+                "{} {} {}; {} {w}×{h}; {} {} B; {}",
+                tr("已接收", "Received"),
+                session.image_frames,
+                tr("帧", "frames"),
+                tr("宽高", "Size"),
+                tr("已缓存", "Buffered"),
+                session.image_buf_len(),
+                if session.image_has_frame() {
+                    tr("已显示", "displayed")
+                } else {
+                    tr("等待", "waiting")
+                }
+            );
+            if compressed {
+                if let Some(original) = &session.image_original {
+                    status.push_str(&format!(
+                        "; {} {} B",
+                        tr("原图", "Original"),
+                        original.len()
+                    ));
+                }
+            } else {
+                status.push_str(&format!(
+                    "; {} {} B",
+                    tr("帧大小", "Frame size"),
+                    session.image.frame_size()
+                ));
+            }
+            ui.text(status).text_sm().muted();
         });
     if config_changed {
         session.clear_image();
@@ -768,7 +826,15 @@ pub(crate) fn image_ui(ui: &mut Ui<'_>, session: &mut Session, pending_export_im
     let frame_size = (image_w as usize)
         .saturating_mul(image_h as usize)
         .saturating_mul(format.bytes_per_pixel());
-    ui.canvas(Sizing::FILL, Sizing::FILL).paint(|p| {
+    // 输入和视图状态先复制到局部变量，避免 paint 闭包与 session 借用冲突
+    let input_pointer = ui.input().pointer;
+    let input_scroll = ui.input().scroll;
+    let input_pressed = ui.input().pressed;
+    let input_down = ui.input().down;
+    let input_released = ui.input().released;
+    let image_zoom = session.image_zoom;
+    let image_pan = session.image_pan;
+    let response = ui.canvas(Sizing::FILL, Sizing::FILL).paint(|p| {
         let (w, h) = p.size();
         let theme = *p.theme();
         p.rect(Rect::new(0.0, 0.0, w, h), theme.surface);
@@ -799,11 +865,12 @@ pub(crate) fn image_ui(ui: &mut Ui<'_>, session: &mut Session, pending_export_im
         }
         let width = image_w as usize;
         let height = image_h as usize;
-        let scale = (w / width as f32).min(h / height as f32).max(0.01);
+        let scale = image_scale(w, h, image_w, image_h, image_zoom);
+        let pan = image_pan_clamp(w, h, image_w, image_h, image_zoom, image_pan);
         let display_w = width as f32 * scale;
         let display_h = height as f32 * scale;
-        let offset_x = (w - display_w) / 2.0;
-        let offset_y = (h - display_h) / 2.0;
+        let offset_x = (w - display_w) / 2.0 + pan.0;
+        let offset_y = (h - display_h) / 2.0 + pan.1;
         // 大图按步长抽样绘制，避免每帧提交过多矩形
         let stride = (((width * height) as f32 / 20_000.0).sqrt().ceil().max(1.0)) as usize;
         let cell = scale * stride as f32;
@@ -830,6 +897,54 @@ pub(crate) fn image_ui(ui: &mut Ui<'_>, session: &mut Session, pending_export_im
             y += stride;
         }
     });
+    let rect = response.rect();
+    let inside = input_pointer.is_some_and(|(px, py)| rect.contains(px, py));
+    if inside {
+        let (px, py) = input_pointer.unwrap();
+        let local = (px - rect.x, py - rect.y);
+        if input_scroll != 0.0 && image_w > 0 && image_h > 0 && rect.w > 1.0 && rect.h > 1.0 {
+            let factor = if input_scroll < 0.0 { 1.15 } else { 1.0 / 1.15 };
+            let (new_zoom, new_pan) = image_zoom_view(
+                rect.w,
+                rect.h,
+                image_w,
+                image_h,
+                session.image_zoom,
+                session.image_pan,
+                local,
+                factor,
+            );
+            session.image_zoom = new_zoom;
+            session.image_pan = new_pan;
+        }
+        if input_pressed {
+            session.image_drag = Some(local);
+        }
+        if input_down && !input_released {
+            if let Some(prev) = session.image_drag {
+                let delta = (local.0 - prev.0, local.1 - prev.1);
+                let pan = (session.image_pan.0 + delta.0, session.image_pan.1 + delta.1);
+                session.image_pan = image_pan_clamp(
+                    rect.w,
+                    rect.h,
+                    image_w,
+                    image_h,
+                    session.image_zoom,
+                    pan,
+                );
+                session.image_drag = Some(local);
+            }
+        } else {
+            session.image_drag = None;
+        }
+        if response.double_clicked() {
+            session.image_zoom = 1.0;
+            session.image_pan = (0.0, 0.0);
+            session.image_drag = None;
+        }
+    } else if !input_down || input_released {
+        session.image_drag = None;
+    }
 }
 
 

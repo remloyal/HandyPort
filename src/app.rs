@@ -71,6 +71,8 @@ pub struct App {
     pending_export_spectrum: Option<usize>,
     pending_export_spectrum_svg: Option<usize>,
     pending_export_image: Option<usize>,
+    pending_export_image_png: Option<usize>,
+    pending_export_image_original: Option<usize>,
     pending_import: Option<usize>,
     pub(crate) pending_export_config: bool,
     pub(crate) pending_import_config: bool,
@@ -297,6 +299,8 @@ impl Default for App {
             pending_export_spectrum: None,
             pending_export_spectrum_svg: None,
             pending_export_image: None,
+            pending_export_image_png: None,
+            pending_export_image_original: None,
             pending_import: None,
             pending_export_config: false,
             pending_import_config: false,
@@ -735,6 +739,8 @@ impl App {
         let pending_export_spectrum = &mut self.pending_export_spectrum;
         let pending_export_spectrum_svg = &mut self.pending_export_spectrum_svg;
         let pending_export_image = &mut self.pending_export_image;
+        let pending_export_image_png = &mut self.pending_export_image_png;
+        let pending_export_image_original = &mut self.pending_export_image_original;
         let pending_import = &mut self.pending_import;
         let rename_target = &mut self.rename_target;
         let rename_text = &mut self.rename_text;
@@ -882,7 +888,13 @@ impl App {
             VizMode::Spectrum => {
                 spectrum_ui(ui, session, pending_export_spectrum, pending_export_spectrum_svg)
             }
-            VizMode::Image => image_ui(ui, session, pending_export_image),
+            VizMode::Image => image_ui(
+                ui,
+                session,
+                pending_export_image,
+                pending_export_image_png,
+                pending_export_image_original,
+            ),
         }
         if *send_collapsed {
             ui.row().w_fill().gap(8.0).items_center().children(|ui| {
@@ -1347,6 +1359,66 @@ impl cpui::App for App {
                                 EntryKind::Note,
                             );
                             session.toast = Some(tr("图像已保存为 BMP", "Image saved as BMP").to_string());
+                        }
+                        Err(e) => {
+                            session.last_error = Some(e.clone());
+                            session.toast = Some(e.clone());
+                            session.push_note(e, EntryKind::Error);
+                        }
+                    }
+                }
+            }
+        }
+
+        // 图像导出 PNG 对话框返回
+        let image_png_path = ui
+            .file_dialog_result("export_image_png")
+            .and_then(|paths| paths.first().cloned());
+        if let Some(path) = image_png_path {
+            if let Some(id) = self.pending_export_image_png.take() {
+                if let Some(session) = self.sessions.iter_mut().find(|s| s.id == id) {
+                    match session.save_image_png(&path) {
+                        Ok(()) => {
+                            session.push_note(
+                                format!(
+                                    "{} {}",
+                                    tr("图像已导出 PNG:", "Image exported as PNG:"),
+                                    path.display()
+                                ),
+                                EntryKind::Note,
+                            );
+                            session.toast =
+                                Some(tr("图像已导出 PNG", "Image exported as PNG").to_string());
+                        }
+                        Err(e) => {
+                            session.last_error = Some(e.clone());
+                            session.toast = Some(e.clone());
+                            session.push_note(e, EntryKind::Error);
+                        }
+                    }
+                }
+            }
+        }
+
+        // 保存原始压缩图像对话框返回
+        let image_original_path = ui
+            .file_dialog_result("export_image_original")
+            .and_then(|paths| paths.first().cloned());
+        if let Some(path) = image_original_path {
+            if let Some(id) = self.pending_export_image_original.take() {
+                if let Some(session) = self.sessions.iter_mut().find(|s| s.id == id) {
+                    match session.save_image_original(&path) {
+                        Ok(()) => {
+                            session.push_note(
+                                format!(
+                                    "{} {}",
+                                    tr("原始图像已保存:", "Original image saved:"),
+                                    path.display()
+                                ),
+                                EntryKind::Note,
+                            );
+                            session.toast =
+                                Some(tr("原始图像已保存", "Original image saved").to_string());
                         }
                         Err(e) => {
                             session.last_error = Some(e.clone());

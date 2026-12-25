@@ -103,6 +103,74 @@ pub(crate) fn curve_pan_by(zoom: f32, pan: f32, delta_frac: f32) -> f32 {
     (pan - delta_frac * span).clamp(0.0, 1.0 - span)
 }
 
+const IMAGE_ZOOM_MIN: f32 = 0.25;
+const IMAGE_ZOOM_MAX: f32 = 32.0;
+
+/// 计算图像在当前视图中的缩放比例（适配视图 × zoom）。
+pub(crate) fn image_scale(
+    view_w: f32,
+    view_h: f32,
+    image_w: u32,
+    image_h: u32,
+    zoom: f32,
+) -> f32 {
+    if image_w == 0 || image_h == 0 || view_w <= 0.0 || view_h <= 0.0 {
+        return 1.0;
+    }
+    let zoom = zoom.clamp(IMAGE_ZOOM_MIN, IMAGE_ZOOM_MAX);
+    (view_w / image_w as f32).min(view_h / image_h as f32) * zoom
+}
+
+/// 限制平移偏移，避免图像被拖出可视范围。
+pub(crate) fn image_pan_clamp(
+    view_w: f32,
+    view_h: f32,
+    image_w: u32,
+    image_h: u32,
+    zoom: f32,
+    pan: (f32, f32),
+) -> (f32, f32) {
+    let scale = image_scale(view_w, view_h, image_w, image_h, zoom);
+    let limit_x = ((image_w as f32 * scale - view_w) / 2.0).max(0.0);
+    let limit_y = ((image_h as f32 * scale - view_h) / 2.0).max(0.0);
+    (pan.0.clamp(-limit_x, limit_x), pan.1.clamp(-limit_y, limit_y))
+}
+
+/// 以光标位置为锚点缩放图像视图，返回 (zoom, pan)。cursor 为画布局部坐标。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn image_zoom_view(
+    view_w: f32,
+    view_h: f32,
+    image_w: u32,
+    image_h: u32,
+    zoom: f32,
+    pan: (f32, f32),
+    cursor: (f32, f32),
+    factor: f32,
+) -> (f32, (f32, f32)) {
+    if image_w == 0 || image_h == 0 || view_w <= 0.0 || view_h <= 0.0 {
+        return (zoom.clamp(IMAGE_ZOOM_MIN, IMAGE_ZOOM_MAX), pan);
+    }
+    let zoom = zoom.clamp(IMAGE_ZOOM_MIN, IMAGE_ZOOM_MAX);
+    let pan = image_pan_clamp(view_w, view_h, image_w, image_h, zoom, pan);
+    let scale = image_scale(view_w, view_h, image_w, image_h, zoom);
+    let offset_x = (view_w - image_w as f32 * scale) / 2.0 + pan.0;
+    let offset_y = (view_h - image_h as f32 * scale) / 2.0 + pan.1;
+    // 光标下的图像坐标在缩放前后保持不动
+    let image_x = (cursor.0 - offset_x) / scale;
+    let image_y = (cursor.1 - offset_y) / scale;
+    let new_zoom = (zoom * factor).clamp(IMAGE_ZOOM_MIN, IMAGE_ZOOM_MAX);
+    let new_scale = image_scale(view_w, view_h, image_w, image_h, new_zoom);
+    let new_pan = (
+        cursor.0 - image_x * new_scale - (view_w - image_w as f32 * new_scale) / 2.0,
+        cursor.1 - image_y * new_scale - (view_h - image_h as f32 * new_scale) / 2.0,
+    );
+    (
+        new_zoom,
+        image_pan_clamp(view_w, view_h, image_w, image_h, new_zoom, new_pan),
+    )
+}
+
 impl Session {
     pub fn numeric_viz(&self) -> bool {
         matches!(self.viz, VizMode::Curve | VizMode::Values | VizMode::Spectrum)
@@ -398,6 +466,11 @@ impl Session {
         self.image_buf.clear();
         self.image_frame.clear();
         self.image_decoded = None;
+        self.image_frames = 0;
+        self.image_original = None;
+        self.image_zoom = 1.0;
+        self.image_pan = (0.0, 0.0);
+        self.image_drag = None;
     }
 
     /// 实际用于显示的像素格式：压缩流解码后按 RGB888 存储。
@@ -515,6 +588,33 @@ impl Session {
         std::fs::write(path, out).map_err(|e| e.to_string())
     }
 
+    /// 把当前图像帧保存为 PNG 文件。
+    pub fn save_image_png(&self, path: &std::path::Path) -> Result<(), String> {
+        if !self.image_has_frame() {
+            return Err("没有完整图像帧".to_string());
+        }
+        let (width, height) = self.image_dims();
+        let format = self.image_effective_format();
+        let mut img = image::RgbImage::new(width, height);
+        for y in 0..height {
+            for x in 0..width {
+                let (r, g, b) = image_pixel_rgb(&self.image_frame, format, (y * width + x) as usize)
+                    .unwrap_or((0, 0, 0));
+                img.put_pixel(x, y, image::Rgb([r, g, b]));
+            }
+        }
+        img.save(path).map_err(|e| e.to_string())
+    }
+
+    /// 保存压缩图像的原始压缩帧字节（PNG/JPEG 原样写入）。
+    pub fn save_image_original(&self, path: &std::path::Path) -> Result<(), String> {
+        let bytes = self
+            .image_original
+            .as_ref()
+            .ok_or_else(|| "没有原始压缩图像".to_string())?;
+        std::fs::write(path, bytes).map_err(|e| e.to_string())
+    }
+
     pub fn image_buf_len(&self) -> usize {
         self.image_buf.len()
     }
@@ -532,6 +632,7 @@ impl Session {
         while self.image_buf.len() >= frame_size {
             let rest = self.image_buf.split_off(frame_size);
             self.image_frame = std::mem::replace(&mut self.image_buf, rest);
+            self.image_frames += 1;
         }
     }
 
@@ -562,6 +663,8 @@ impl Session {
                     let rgb = decoded.to_rgb8();
                     self.image_decoded = Some((rgb.width(), rgb.height()));
                     self.image_frame = rgb.into_raw();
+                    self.image_original = Some(frame);
+                    self.image_frames += 1;
                 }
                 Err(e) => {
                     self.last_error = Some(format!("图像解码失败: {e}"));

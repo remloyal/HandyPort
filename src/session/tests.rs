@@ -739,6 +739,127 @@
     }
 
     #[test]
+    fn saves_image_png() {
+        let mut session = Session::new(1, "测试".to_string());
+        session.image = ImageConfig {
+            width: 2,
+            height: 2,
+            format: ImageFormat::Rgb888,
+        };
+        session.image_frame = vec![255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 0];
+        let path = std::env::temp_dir().join(format!(
+            "serial_assistant_png_test_{}.png",
+            std::process::id()
+        ));
+        session.save_image_png(&path).unwrap();
+        assert!(path.exists());
+        let img = image::open(&path).unwrap();
+        assert_eq!((img.width(), img.height()), (2, 2));
+        assert_eq!(img.to_rgb8().get_pixel(0, 0).0, [255, 0, 0]);
+        let _ = std::fs::remove_file(&path);
+
+        // 没有完整帧时返回错误
+        let empty = Session::new(2, "空".to_string());
+        assert!(empty.save_image_png(&path).is_err());
+        assert!(empty.save_image_original(&path).is_err());
+    }
+
+    #[test]
+    fn image_frames_and_original_tracking() {
+        // 原始帧：每收到一个完整帧计数加一，clear 后归零并重置视图
+        let mut session = Session::new(1, "测试".to_string());
+        session.image = ImageConfig {
+            width: 2,
+            height: 2,
+            format: ImageFormat::Gray8,
+        };
+        session.image_feed(&[1, 2, 3, 4]);
+        assert_eq!(session.image_frames, 1);
+        session.image_feed(&[5, 6, 7, 8, 9, 10, 11, 12]);
+        assert_eq!(session.image_frames, 3);
+        session.image_zoom = 2.0;
+        session.image_pan = (5.0, -5.0);
+        session.image_drag = Some((1.0, 1.0));
+        session.clear_image();
+        assert_eq!(session.image_frames, 0);
+        assert!(session.image_original.is_none());
+        assert_eq!(session.image_zoom, 1.0);
+        assert_eq!(session.image_pan, (0.0, 0.0));
+        assert!(session.image_drag.is_none());
+
+        // 压缩帧：成功解码时记录原始压缩字节并计数
+        let rgb = image::RgbImage::from_pixel(4, 4, image::Rgb([10, 20, 30]));
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgb8(rgb)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let mut session = Session::new(2, "压缩".to_string());
+        session.image.format = ImageFormat::Compressed;
+        session.image_feed(&png);
+        assert_eq!(session.image_frames, 1);
+        assert_eq!(session.image_original.as_deref(), Some(png.as_slice()));
+        session.image_feed(&png);
+        assert_eq!(session.image_frames, 2);
+        let path = std::env::temp_dir().join(format!(
+            "serial_assistant_original_test_{}",
+            std::process::id()
+        ));
+        session.save_image_original(&path).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), png);
+        let _ = std::fs::remove_file(&path);
+        session.clear_image();
+        assert_eq!(session.image_frames, 0);
+        assert!(session.image_original.is_none());
+    }
+
+    #[test]
+    fn image_zoom_anchors_cursor_and_clamps() {
+        // 100×100 图像在 100×100 视图内，光标 (25,25) 处放大 2 倍
+        let (zoom, pan) = image_zoom_view(
+            100.0,
+            100.0,
+            100,
+            100,
+            1.0,
+            (0.0, 0.0),
+            (25.0, 25.0),
+            2.0,
+        );
+        assert!((zoom - 2.0).abs() < 1e-6);
+        assert!((pan.0 - 25.0).abs() < 1e-6);
+        assert!((pan.1 - 25.0).abs() < 1e-6);
+        let scale = image_scale(100.0, 100.0, 100, 100, zoom);
+        let offset = (100.0 - 100.0 * scale) / 2.0 + pan.0;
+        assert!((offset + 25.0 * scale - 25.0).abs() < 1e-3);
+
+        // 缩放范围 0.25..=32，平移不超出边界
+        let (zoom, pan) = image_zoom_view(
+            100.0,
+            100.0,
+            100,
+            100,
+            1.0,
+            (0.0, 0.0),
+            (100.0, 100.0),
+            100.0,
+        );
+        assert_eq!(zoom, 32.0);
+        assert!((pan.0 + 1550.0).abs() < 1e-3);
+        let (zoom, pan) = image_zoom_view(
+            100.0,
+            100.0,
+            100,
+            100,
+            1.0,
+            (0.0, 0.0),
+            (50.0, 50.0),
+            0.001,
+        );
+        assert_eq!(zoom, 0.25);
+        assert_eq!(pan, (0.0, 0.0));
+    }
+
+    #[test]
     fn log_selection_range_and_copy() {
         let mut session = Session::new(1, "测试".to_string());
         session.show_time = false;

@@ -16,7 +16,9 @@ pub use crate::session_types::*;
 use crate::spectrum::SpectrumWindow;
 use crate::storage::SessionState;
 pub(crate) use crate::text_utils::*;
-pub(crate) use viz::{curve_pan_by, curve_zoom_view};
+pub(crate) use viz::{
+    curve_pan_by, curve_zoom_view, image_pan_clamp, image_scale, image_zoom_view,
+};
 use crate::transport::{
     ComConfig, HidConfig, HidEntry, HidReportInfo, NetConfig, WakeSlot, WorkerCmd, WorkerEvent,
     open_com, open_hid, open_net as open_net_transport, read_hid_report_info, spawn_com_worker,
@@ -172,8 +174,16 @@ pub struct Session {
     pub image: ImageConfig,
     image_buf: Vec<u8>,
     pub image_frame: Vec<u8>,
+    /// 已接收的完整图像帧数（原始帧与成功解码的压缩帧）。
+    pub image_frames: u64,
+    /// 压缩图像最近一次解码的原始压缩帧字节。
+    pub image_original: Option<Vec<u8>>,
     /// 压缩图像解码后的宽高。
     image_decoded: Option<(u32, u32)>,
+    /// 图像视图缩放倍数与平移偏移（屏幕像素），以及拖动起点（仅运行时）。
+    pub image_zoom: f32,
+    pub image_pan: (f32, f32),
+    pub(crate) image_drag: Option<(f32, f32)>,
     // 自定义解析
     pub custom: CustomConfig,
     custom_compiled: Vec<(String, Regex)>,
@@ -314,7 +324,12 @@ impl Session {
             image: ImageConfig::default(),
             image_buf: Vec::new(),
             image_frame: Vec::new(),
+            image_frames: 0,
+            image_original: None,
             image_decoded: None,
+            image_zoom: 1.0,
+            image_pan: (0.0, 0.0),
+            image_drag: None,
             custom,
             custom_compiled,
             custom_buf: Vec::new(),
@@ -431,7 +446,13 @@ impl Session {
         self.spectrum_window = state.spectrum_window;
         self.spectrum_log = state.spectrum_log;
         self.custom = state.custom.clone();
+        let image_changed = self.image.width != state.image.width
+            || self.image.height != state.image.height
+            || self.image.format != state.image.format;
         self.image = state.image.clone();
+        if image_changed {
+            self.clear_image();
+        }
         self.auto_save = state.auto_save;
         self.auto_reconnect = state.auto_reconnect;
         self.auto_reply = state.auto_reply;
