@@ -3,7 +3,10 @@ use cpui::Ui;
 
 use crate::i18n::tr;
 use crate::session::Session;
-use crate::storage::{SendHistory, SendTemplate, SendTemplateItem, save_send_templates};
+use crate::storage::{
+    SendHistory, SendItemKind, SendTemplate, SendTemplateItem, save_send_templates,
+};
+use crate::template_script::{TemplateVars, run_template_script};
 use crate::text_utils::expand_send_template;
 
 fn content_preview(content: &str) -> String {
@@ -57,8 +60,8 @@ pub(crate) fn send_templates_dialog_ui(
         .title(tr("发送模板", "Send Templates"))
         .children(|ui| {
             ui.text(tr(
-                "每行一条发送内容，可启用、设置重复次数；支持变量 {{date}} {{time}} {{datetime}} {{timestamp}} {{ms}} {{count}}。延时为发送该行前等待的毫秒数。",
-                "Each row is a send item with enable and repeat count; supports variables {{date}} {{time}} {{datetime}} {{timestamp}} {{ms}} {{count}}. Delay is the wait in ms before sending that row.",
+                "每行可为命令或 Lua 脚本：命令支持变量 {{date}} {{time}} {{datetime}} {{timestamp}} {{ms}} {{count}}；Lua 行可多次调用 send(...) 或返回字符串，可用全局变量 count/date/time/datetime/timestamp/ms。延时为发送该行前等待的毫秒数。",
+                "Each row is a Command or Lua Script: commands support variables {{date}} {{time}} {{datetime}} {{timestamp}} {{ms}} {{count}}; Lua rows may call send(...) multiple times or return a string, with globals count/date/time/datetime/timestamp/ms. Delay is the wait in ms before sending that row.",
             ))
             .text_sm()
             .muted();
@@ -70,43 +73,61 @@ pub(crate) fn send_templates_dialog_ui(
             });
             ui.row().w_fill().gap(4.0).items_center().children(|ui| {
                 ui.text(tr("启用", "On")).text_sm().muted().w(20);
+                ui.text(tr("类型", "Type")).text_sm().muted().w(96);
                 ui.text(tr("延时", "Delay")).text_sm().muted().w(56);
-                ui.text(tr("数据", "Data")).text_sm().muted().w_fill();
                 ui.text(tr("重复", "Repeat")).text_sm().muted().w(44);
-                ui.text(tr("描述", "Desc")).text_sm().muted().w(78);
+                ui.text(tr("描述", "Desc")).text_sm().muted().w_fill();
                 ui.text("").text_sm().w(26);
             });
             let mut remove_item: Option<usize> = None;
             for (index, item) in edit_items.iter_mut().enumerate() {
-                ui.row().w_fill().gap(4.0).items_center().children(|ui| {
-                    ui.checkbox(&mut item.enabled, "")
-                        .tooltip(tr("启用该行", "Enable this row"));
-                    ui.number_input(&mut item.delay_ms, 0..=60_000)
-                        .no_steppers()
-                        .w(56)
-                        .tooltip(tr(
-                            "发送该行前等待毫秒",
-                            "Milliseconds to wait before sending this row",
-                        ));
-                    ui.text_input(&mut item.data)
+                let is_lua = item.kind == SendItemKind::Lua;
+                ui.column().w_fill().gap(4.0).children(|ui| {
+                    ui.row().w_fill().gap(4.0).items_center().children(|ui| {
+                        ui.checkbox(&mut item.enabled, "")
+                            .tooltip(tr("启用该行", "Enable this row"));
+                        let kind_opts = [
+                            (SendItemKind::Text, tr("命令", "Command")),
+                            (SendItemKind::Lua, tr("Lua 脚本", "Lua Script")),
+                        ];
+                        ui.select(&mut item.kind, &kind_opts)
+                            .w(96)
+                            .tooltip(tr("该行类型", "Row type"));
+                        ui.number_input(&mut item.delay_ms, 0..=60_000)
+                            .no_steppers()
+                            .w(56)
+                            .tooltip(tr(
+                                "发送该行前等待毫秒",
+                                "Milliseconds to wait before sending this row",
+                            ));
+                        ui.number_input(&mut item.repeat, 1..=999)
+                            .no_steppers()
+                            .w(44)
+                            .tooltip(tr("重复次数", "Repeat count"));
+                        ui.text_input(&mut item.description)
+                            .w_fill()
+                            .placeholder(tr("描述", "Desc"));
+                        if ui
+                            .button("×")
+                            .small()
+                            .tooltip(tr("删除该行", "Delete row"))
+                            .clicked()
+                        {
+                            remove_item = Some(index);
+                        }
+                    });
+                    ui.textarea(&mut item.data)
                         .mono()
                         .w_fill()
-                        .placeholder(tr("内容或变量", "Content or variable"));
-                    ui.number_input(&mut item.repeat, 1..=999)
-                        .no_steppers()
-                        .w(44)
-                        .tooltip(tr("重复次数", "Repeat count"));
-                    ui.text_input(&mut item.description)
-                        .w(78)
-                        .placeholder(tr("描述", "Desc"));
-                    if ui
-                        .button("×")
-                        .small()
-                        .tooltip(tr("删除该行", "Delete row"))
-                        .clicked()
-                    {
-                        remove_item = Some(index);
-                    }
+                        .multiline(if is_lua { 3 } else { 2 })
+                        .placeholder(if is_lua {
+                            tr(
+                                "send(\"AT+...\")\n-- 可用 count/date/time/datetime/timestamp/ms",
+                                "send(\"AT+...\")\n-- available: count/date/time/datetime/timestamp/ms",
+                            )
+                        } else {
+                            tr("内容或变量", "Content or variable")
+                        });
                 });
             }
             if let Some(index) = remove_item {
@@ -219,17 +240,42 @@ pub(crate) fn send_templates_dialog_ui(
                 .items
                 .iter()
                 .find(|item| item.enabled)
-                .map(|item| item.data.clone());
-            if let Some(data) = first {
+                .cloned();
+            if let Some(item) = first {
                 let next = template.count.saturating_add(1);
-                let expanded = expand_send_template(&data, next, now_ms);
-                template.count = next;
-                persist = true;
-                session.send_text = expanded;
-                session.send_hex = false;
-                session.send_error = None;
-                session.history_index = 0;
-                ui.close_dialog("send_templates");
+                let result = match item.kind {
+                    SendItemKind::Text => {
+                        Ok(vec![expand_send_template(&item.data, next, now_ms)])
+                    }
+                    SendItemKind::Lua => run_template_script(
+                        &item.data,
+                        &TemplateVars {
+                            count: next,
+                            now_ms,
+                        },
+                    ),
+                };
+                match result {
+                    Ok(outputs) => {
+                        if let Some(first_text) = outputs.into_iter().next() {
+                            template.count = next;
+                            persist = true;
+                            session.send_text = first_text;
+                            session.send_hex = false;
+                            session.send_error = None;
+                            session.history_index = 0;
+                            ui.close_dialog("send_templates");
+                        } else {
+                            session.toast = Some(
+                                tr("脚本没有输出内容", "Script produced no output").to_string(),
+                            );
+                        }
+                    }
+                    Err(e) => {
+                        session.toast =
+                            Some(format!("{}: {e}", tr("脚本错误", "Script error")));
+                    }
+                }
             } else {
                 session.toast =
                     Some(tr("模板没有启用的发送行", "Template has no enabled rows").to_string());
@@ -237,36 +283,64 @@ pub(crate) fn send_templates_dialog_ui(
         }
     } else if let Some(index) = send_idx {
         if let Some(template) = templates.get_mut(index) {
-            let enabled: Vec<&SendTemplateItem> =
-                template.items.iter().filter(|item| item.enabled).collect();
+            let enabled: Vec<SendTemplateItem> =
+                template.items.iter().filter(|item| item.enabled).cloned().collect();
             if enabled.is_empty() {
                 session.toast =
                     Some(tr("模板没有启用的发送行", "Template has no enabled rows").to_string());
             } else {
                 let next = template.count.saturating_add(1);
-                let jobs: Vec<(String, u32, u32)> = enabled
-                    .into_iter()
-                    .map(|item| {
-                        (
-                            expand_send_template(&item.data, next, now_ms),
-                            item.delay_ms,
-                            item.repeat.max(1),
-                        )
-                    })
-                    .collect();
-                match session.queue_template_items(&jobs) {
-                    Ok(count) => {
-                        template.count = next;
-                        persist = true;
-                        session.toast = Some(format!(
-                            "{}: {count} {}",
-                            tr("模板已加入发送队列", "Template queued"),
-                            tr("条", "items")
-                        ));
-                        ui.close_dialog("send_templates");
+                let mut jobs: Vec<(String, u32, u32)> = Vec::new();
+                let mut script_error: Option<String> = None;
+                for item in &enabled {
+                    let repeat = item.repeat.max(1);
+                    match item.kind {
+                        SendItemKind::Text => {
+                            let expanded = expand_send_template(&item.data, next, now_ms);
+                            jobs.push((expanded, item.delay_ms, repeat));
+                        }
+                        SendItemKind::Lua => {
+                            match run_template_script(
+                                &item.data,
+                                &TemplateVars {
+                                    count: next,
+                                    now_ms,
+                                },
+                            ) {
+                                Ok(outputs) => {
+                                    for (idx, output) in outputs.into_iter().enumerate() {
+                                        let delay = if idx == 0 { item.delay_ms } else { 0 };
+                                        jobs.push((output, delay, repeat));
+                                    }
+                                }
+                                Err(e) => {
+                                    script_error = Some(format!(
+                                        "{}: {e}",
+                                        tr("脚本错误", "Script error")
+                                    ));
+                                    break;
+                                }
+                            }
+                        }
                     }
-                    Err(e) => {
-                        session.toast = Some(e);
+                }
+                if let Some(e) = script_error {
+                    session.toast = Some(e);
+                } else {
+                    match session.queue_template_items(&jobs) {
+                        Ok(count) => {
+                            template.count = next;
+                            persist = true;
+                            session.toast = Some(format!(
+                                "{}: {count} {}",
+                                tr("模板已加入发送队列", "Template queued"),
+                                tr("条", "items")
+                            ));
+                            ui.close_dialog("send_templates");
+                        }
+                        Err(e) => {
+                            session.toast = Some(e);
+                        }
                     }
                 }
             }

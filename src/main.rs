@@ -10,6 +10,7 @@ mod session_types;
 mod share;
 mod spectrum;
 mod storage;
+mod template_script;
 mod text_utils;
 mod transport;
 mod ui;

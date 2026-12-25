@@ -2,7 +2,7 @@ use cpui::Ui;
 
 use crate::i18n::tr;
 use crate::session::{Kind, Protocol, Session};
-use crate::storage::{ConfigTemplate, save_config_templates};
+use crate::storage::{ConfigTemplate, SessionState, save_config_templates};
 
 fn template_summary(template: &ConfigTemplate) -> String {
     let protocol = match template.state.protocol {
@@ -15,21 +15,51 @@ fn template_summary(template: &ConfigTemplate) -> String {
         Kind::Net => tr("网络", "Network"),
         Kind::Hid => "HID",
     };
-    format!("{protocol} · {kind}")
+    let base = format!("{protocol} · {kind}");
+    if template.commands.is_empty() {
+        base
+    } else {
+        format!(
+            "{base} · {}{}",
+            template.commands.len(),
+            tr(" 条命令", " cmds")
+        )
+    }
+}
+
+fn parse_edit_commands(text: &str) -> Vec<(String, String)> {
+    text.lines()
+        .filter_map(|line| {
+            let (name, payload) = line.split_once('=')?;
+            let name = name.trim();
+            if name.is_empty() {
+                return None;
+            }
+            Some((name.to_string(), payload.trim().to_string()))
+        })
+        .collect()
 }
 
 pub(crate) fn config_templates_dialog_ui(
     ui: &mut Ui<'_>,
     session: &mut Session,
     templates: &mut Vec<ConfigTemplate>,
-    name: &mut String,
+    save_name: &mut String,
+    commands: &mut Vec<(String, String)>,
+    edit_original: &mut Option<String>,
+    edit_name: &mut String,
+    edit_script: &mut String,
+    edit_commands: &mut String,
 ) {
     if !ui.is_dialog_open("config_templates") {
         return;
     }
     let mut persist = false;
     let mut apply_idx: Option<usize> = None;
+    let mut edit_idx: Option<usize> = None;
     let mut remove_idx: Option<usize> = None;
+    let mut save_editor = false;
+    let mut clear_editor = false;
     ui.dialog("config_templates")
         .title(tr("配置模板", "Config Templates"))
         .children(|ui| {
@@ -40,11 +70,11 @@ pub(crate) fn config_templates_dialog_ui(
             .text_sm()
             .muted();
             ui.row().w_fill().gap(8.0).items_center().children(|ui| {
-                ui.text_input(name)
+                ui.text_input(save_name)
                     .w_fill()
                     .placeholder(tr("模板名称", "Template name"));
                 if ui.button(tr("保存当前", "Save Current")).small().clicked() {
-                    let trimmed = name.trim();
+                    let trimmed = save_name.trim();
                     let template_name = if trimmed.is_empty() {
                         tr("未命名", "Untitled").to_string()
                     } else {
@@ -53,15 +83,51 @@ pub(crate) fn config_templates_dialog_ui(
                     let state = session.to_state();
                     if let Some(existing) = templates.iter_mut().find(|t| t.name == template_name) {
                         existing.state = state;
+                        existing.commands = commands.clone();
                     } else {
                         templates.push(ConfigTemplate {
                             name: template_name,
                             state,
+                            commands: commands.clone(),
                         });
                     }
-                    name.clear();
+                    save_name.clear();
                     persist = true;
                     session.toast = Some(tr("模板已保存", "Template saved").to_string());
+                }
+            });
+            ui.separator();
+            ui.text(tr("编辑模板", "Edit Template")).text_sm().muted();
+            ui.text_input(edit_name)
+                .w_fill()
+                .placeholder(tr("模板名称", "Template name"));
+            ui.textarea(edit_script)
+                .mono()
+                .w_fill()
+                .multiline(4)
+                .placeholder(tr("-- Lua 脚本...", "-- Lua script..."));
+            ui.textarea(edit_commands)
+                .mono()
+                .w_fill()
+                .multiline(3)
+                .placeholder(tr("名称=内容，每行一条", "Name=content, one per line"));
+            ui.text(tr(
+                "快捷命令格式：名称=内容，每行一条",
+                "Quick command format: Name=content, one per line",
+            ))
+            .text_sm()
+            .muted();
+            ui.row().w_fill().gap(8.0).items_center().children(|ui| {
+                if ui
+                    .button(tr("保存模板", "Save Template"))
+                    .small()
+                    .primary()
+                    .clicked()
+                {
+                    save_editor = true;
+                }
+                if ui.button(tr("清空", "Clear")).small().clicked() {
+                    clear_editor = true;
                 }
             });
             ui.separator();
@@ -75,9 +141,15 @@ pub(crate) fn config_templates_dialog_ui(
                         .text_sm()
                         .w_fill()
                         .truncate();
-                    ui.text(&summaries[index]).text_sm().muted();
+                    ui.text(&summaries[index])
+                        .text_sm()
+                        .muted()
+                        .truncate();
                     if ui.button(tr("应用", "Apply")).small().clicked() {
                         apply_idx = Some(index);
+                    }
+                    if ui.button(tr("编辑", "Edit")).small().clicked() {
+                        edit_idx = Some(index);
                     }
                     if ui.button(tr("删除", "Delete")).small().clicked() {
                         remove_idx = Some(index);
@@ -90,10 +162,67 @@ pub(crate) fn config_templates_dialog_ui(
                 }
             });
         });
+    if save_editor {
+        let template_name = edit_name.trim().to_string();
+        if template_name.is_empty() {
+            session.toast =
+                Some(tr("模板名称不能为空", "Template name cannot be empty").to_string());
+        } else {
+            let parsed = parse_edit_commands(edit_commands);
+            let position = edit_original
+                .as_ref()
+                .and_then(|original| templates.iter().position(|t| &t.name == original))
+                .or_else(|| templates.iter().position(|t| t.name == template_name));
+            if let Some(index) = position {
+                let existing = &mut templates[index];
+                existing.name = template_name;
+                existing.state.script_source = edit_script.clone();
+                existing.state.script_enabled = !edit_script.trim().is_empty();
+                existing.commands = parsed;
+            } else {
+                let mut state = SessionState::default();
+                state.script_source = edit_script.clone();
+                state.script_enabled = !edit_script.trim().is_empty();
+                templates.push(ConfigTemplate {
+                    name: template_name,
+                    state,
+                    commands: parsed,
+                });
+            }
+            edit_original.take();
+            edit_name.clear();
+            edit_script.clear();
+            edit_commands.clear();
+            persist = true;
+            session.toast = Some(tr("模板已保存", "Template saved").to_string());
+        }
+    }
+    if clear_editor {
+        edit_original.take();
+        edit_name.clear();
+        edit_script.clear();
+        edit_commands.clear();
+    }
+    if let Some(index) = edit_idx {
+        if let Some(template) = templates.get(index) {
+            *edit_original = Some(template.name.clone());
+            *edit_name = template.name.clone();
+            *edit_script = template.state.script_source.clone();
+            *edit_commands = template
+                .commands
+                .iter()
+                .map(|(name, payload)| format!("{name}={payload}"))
+                .collect::<Vec<_>>()
+                .join("\n");
+        }
+    }
     if let Some(index) = apply_idx {
         if let Some(template) = templates.get(index) {
             let template_name = template.name.clone();
+            let template_commands = template.commands.clone();
             session.apply_template(&template.state);
+            *commands = template_commands;
+            let _ = crate::storage::save_commands(commands);
             session.toast = Some(format!(
                 "{} {template_name}",
                 tr("已应用模板", "Applied template")

@@ -126,6 +126,8 @@ impl Default for SessionState {
 pub struct ConfigTemplate {
     pub name: String,
     pub state: SessionState,
+    #[serde(default)]
+    pub commands: Vec<(String, String)>,
 }
 
 fn config_templates_path() -> PathBuf {
@@ -140,18 +142,22 @@ pub fn default_config_templates() -> Vec<ConfigTemplate> {
     let mut custom = SessionState::default();
     custom.protocol = Protocol::Custom;
     custom.custom.frame_sep = "\\n".to_string();
+    let commands = default_commands();
     vec![
         ConfigTemplate {
             name: "原始数据".to_string(),
             state: raw,
+            commands: commands.clone(),
         },
         ConfigTemplate {
             name: "Modbus RTU".to_string(),
             state: modbus,
+            commands: commands.clone(),
         },
         ConfigTemplate {
             name: "自定义解析（按行）".to_string(),
             state: custom,
+            commands,
         },
     ]
 }
@@ -175,10 +181,20 @@ pub fn save_config_templates(templates: &[ConfigTemplate]) -> Result<(), String>
     fs::write(path, text.as_bytes()).map_err(|e| e.to_string())
 }
 
+/// 发送模板行类型：普通文本命令或 Lua 脚本。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum SendItemKind {
+    #[default]
+    Text,
+    Lua,
+}
+
 /// 发送模板中的一行：可单独启用、延时、重复并附带描述。
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SendTemplateItem {
+    #[serde(default)]
+    pub kind: SendItemKind,
     pub enabled: bool,
     pub delay_ms: u32,
     pub data: String,
@@ -189,6 +205,7 @@ pub struct SendTemplateItem {
 impl Default for SendTemplateItem {
     fn default() -> Self {
         Self {
+            kind: SendItemKind::Text,
             enabled: true,
             delay_ms: 0,
             data: String::new(),
@@ -213,11 +230,8 @@ impl SendTemplate {
     pub fn normalize(&mut self) {
         if self.items.is_empty() && !self.content.trim().is_empty() {
             self.items.push(SendTemplateItem {
-                enabled: true,
-                delay_ms: 0,
                 data: self.content.clone(),
-                repeat: 1,
-                description: String::new(),
+                ..Default::default()
             });
         }
     }
@@ -590,13 +604,24 @@ mod tests {
         assert_eq!(templates[2].state.protocol, Protocol::Custom);
         assert_eq!(templates[2].state.custom.frame_sep, "\\n");
         assert!(!templates[2].state.custom.rules.is_empty());
+        let default_commands = default_commands();
+        assert!(templates.iter().all(|t| t.commands == default_commands));
 
+        let mut templates = templates;
+        templates[0].commands = vec![("AT".to_string(), "AT\r".to_string())];
         let text = serde_json::to_string_pretty(&templates).unwrap();
         let back: Vec<ConfigTemplate> = serde_json::from_str(&text).unwrap();
         assert_eq!(back.len(), 3);
+        assert_eq!(back[0].commands, templates[0].commands);
         assert_eq!(back[2].name, "自定义解析（按行）");
         assert_eq!(back[2].state.protocol, Protocol::Custom);
         assert_eq!(back[2].state.custom.frame_sep, "\\n");
+
+        // 旧 JSON 无 commands 字段时默认为空
+        let mut value = serde_json::to_value(&templates[0]).unwrap();
+        value.as_object_mut().unwrap().remove("commands");
+        let old: ConfigTemplate = serde_json::from_value(value).unwrap();
+        assert!(old.commands.is_empty());
     }
 
     #[test]
@@ -622,6 +647,7 @@ mod tests {
                 count: 5,
                 items: vec![
                     SendTemplateItem {
+                        kind: SendItemKind::Text,
                         enabled: true,
                         delay_ms: 100,
                         data: "AT+TEMP? {{datetime}}".to_string(),
@@ -629,9 +655,10 @@ mod tests {
                         description: "查询温度".to_string(),
                     },
                     SendTemplateItem {
+                        kind: SendItemKind::Lua,
                         enabled: false,
                         delay_ms: 0,
-                        data: "AT+NEXT".to_string(),
+                        data: "send(\"AT+NEXT\")".to_string(),
                         repeat: 1,
                         description: "备用".to_string(),
                     },
@@ -655,7 +682,9 @@ mod tests {
         assert_eq!(back[0].items[0].data, "AT+TEMP? {{datetime}}");
         assert_eq!(back[0].items[0].repeat, 2);
         assert_eq!(back[0].items[0].description, "查询温度");
+        assert_eq!(back[0].items[0].kind, SendItemKind::Text);
         assert!(!back[0].items[1].enabled);
+        assert_eq!(back[0].items[1].kind, SendItemKind::Lua);
         assert_eq!(back[1].name, "空");
 
         // 旧 JSON 缺省字段使用默认值
@@ -664,6 +693,9 @@ mod tests {
         assert!(partial.content.is_empty());
         assert_eq!(partial.count, 0);
         assert!(partial.items.is_empty());
+        let old_item: SendTemplateItem =
+            serde_json::from_str(r#"{"data":"AT","enabled":true}"#).unwrap();
+        assert_eq!(old_item.kind, SendItemKind::Text);
     }
 
     #[test]
@@ -676,6 +708,7 @@ mod tests {
         assert_eq!(old.items[0].delay_ms, 0);
         assert_eq!(old.items[0].data, "AT {{count}}");
         assert_eq!(old.items[0].repeat, 1);
+        assert_eq!(old.items[0].kind, SendItemKind::Text);
         assert_eq!(old.count, 2);
     }
 
