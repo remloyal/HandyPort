@@ -31,7 +31,7 @@ use crate::ui::rename::rename_session_dialog_ui;
 use crate::ui::script::script_dialog_ui;
 use crate::ui::send_templates::send_templates_dialog_ui;
 use crate::ui::settings::settings_ui;
-use crate::ui::log::{log_ui, receive_toolbar_ui, upload_log};
+use crate::ui::log::{log_toolbar_ui, log_ui, upload_log};
 use crate::ui::log_history::log_history_dialog_ui;
 use crate::ui::palette::{PaletteAction, command_palette_ui};
 use crate::ui::selection_background;
@@ -561,9 +561,9 @@ impl App {
             .gap(6.0)
             .children(|ui| {
                 ui.row().w_fill().gap(6.0).items_center().children(|ui| {
-                    ui.text(tr("串口助手", "Serial Assistant"))
-                        .font_semibold()
-                        .text_size(15.0);
+                    ui.text(format!("{} ({})", tr("会话", "Sessions"), self.sessions.len()))
+                        .text_sm()
+                        .muted();
                     ui.spacer();
                     if ui.button("+").small().tooltip(tr("新建会话", "New session")).clicked() {
                         self.add_session();
@@ -1160,8 +1160,21 @@ impl App {
                     session.rebuild_wave_from_log();
                 }
             }
+            if session.protocol != Protocol::Raw {
+                let open = session.protocol_panel_open;
+                if ui
+                    .button(tr("设置", "Settings"))
+                    .small()
+                    .when(open, |button| button.primary())
+                    .when(!open, |button| button.ghost())
+                    .tooltip(protocol_summary(session))
+                    .clicked()
+                {
+                    session.protocol_panel_open = !session.protocol_panel_open;
+                }
+            }
         });
-        if session.protocol != Protocol::Raw {
+        if session.protocol != Protocol::Raw && session.protocol_panel_open {
             ui.column()
                 .w_fill()
                 .bg_surface()
@@ -1183,39 +1196,34 @@ impl App {
                             .w_fill()
                             .truncate();
                         if ui
-                            .button(if session.protocol_panel_open {
-                                tr("收起", "Collapse")
-                            } else {
-                                tr("展开", "Expand")
-                            })
+                            .button(tr("收起", "Collapse"))
                             .small()
                             .clicked()
                         {
-                            session.protocol_panel_open = !session.protocol_panel_open;
+                            session.protocol_panel_open = false;
                         }
                     });
-                    if session.protocol_panel_open {
-                        match session.protocol {
-                            Protocol::ModbusRtu => modbus_ui(ui, session),
-                            Protocol::Custom => custom_ui(ui, session),
-                            Protocol::Raw => {}
-                        }
+                    match session.protocol {
+                        Protocol::ModbusRtu => modbus_ui(ui, session),
+                        Protocol::Custom => custom_ui(ui, session),
+                        Protocol::Raw => {}
                     }
                 });
         }
         if session.viz == VizMode::Off {
-            receive_toolbar_ui(
+            log_toolbar_ui(
                 ui,
                 session,
                 pending_save,
                 pending_export_html,
                 pending_export_log_csv,
+                pending_import,
                 share,
                 upload_url,
             );
         }
         match session.viz {
-            VizMode::Off => log_ui(ui, session, pending_import),
+            VizMode::Off => log_ui(ui, session),
             VizMode::Curve => curve_ui(ui, session, pending_export_csv, pending_export_curve_svg),
             VizMode::Values => values_ui(ui, session),
             VizMode::Spectrum => {

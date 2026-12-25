@@ -3,17 +3,21 @@ use cpui::{FileDialog, Font, Rect, Sizing, Ui};
 use crate::i18n::tr;
 use crate::session::{DisplayMode, EncodingKind, EntryKind, HighlightColor, LogPos, Session};
 use crate::share::LogShare;
+use crate::text_utils::parse_highlight_rules;
 use crate::ui::{log_background, log_border, selection_background};
 
-pub(crate) fn receive_toolbar_ui(
+/// 日志区顶部紧凑工具栏：显示、搜索/高亮、操作与“更多”菜单合为一行。
+pub(crate) fn log_toolbar_ui(
     ui: &mut Ui<'_>,
     session: &mut Session,
     pending_save: &mut Option<usize>,
     pending_html: &mut Option<usize>,
     pending_log_csv: &mut Option<usize>,
+    pending_import: &mut Option<usize>,
     share: &mut Option<LogShare>,
     upload_url: &mut String,
 ) {
+    let theme = ui.theme();
     let mut display_dirty = false;
     let mut encoding_changed = false;
     ui.row()
@@ -22,6 +26,7 @@ pub(crate) fn receive_toolbar_ui(
         .items_center()
         .flex_wrap()
         .children(|ui| {
+            // 显示选项
             if ui.segmented(&mut session.display_mode).children(|group| {
                 group.item(DisplayMode::Ascii, "ASCII");
                 group.item(DisplayMode::Hex, "HEX");
@@ -32,7 +37,7 @@ pub(crate) fn receive_toolbar_ui(
             let encoding_opts = [(EncodingKind::Utf8, "UTF-8"), (EncodingKind::Gbk, "GBK")];
             if ui
                 .select(&mut session.encoding, &encoding_opts)
-                .w(92)
+                .w(88)
                 .disabled(session.display_mode != DisplayMode::Ascii)
                 .tooltip(tr(
                     "ASCII 显示与文本发送编码",
@@ -49,28 +54,55 @@ pub(crate) fn receive_toolbar_ui(
             {
                 display_dirty = true;
             }
-            if ui
-                .checkbox(&mut session.show_delta, tr("时间差", "Delta"))
-                .tooltip(tr(
-                    "显示与上一条日志的时间差（ΔT）",
-                    "Show time delta from the previous log entry (ΔT)",
-                ))
-                .changed()
-            {
-                display_dirty = true;
-            }
-            if ui
-                .checkbox(&mut session.show_tx, tr("显示发送", "Show TX"))
-                .changed()
-            {
-                display_dirty = true;
-            }
             ui.checkbox(&mut session.auto_scroll, tr("自动滚动", "Auto Scroll"))
                 .tooltip(tr(
                     "自动滚屏；关闭则固定在当前位置（Alt+W 切换）",
                     "Auto-scroll; when off, stay at current position (Alt+W toggles)",
                 ));
             ui.vertical_separator();
+            // 搜索与高亮
+            if ui
+                .text_input(&mut session.log_search)
+                .w(140)
+                .placeholder(tr("搜索/过滤日志", "Search/filter log"))
+                .clearable()
+                .changed()
+            {
+                display_dirty = true;
+            }
+            if ui
+                .checkbox(&mut session.filter_log, tr("仅匹配", "Match Only"))
+                .tooltip(tr(
+                    "只显示包含搜索关键字的日志行",
+                    "Only show log lines containing the search keyword",
+                ))
+                .changed()
+            {
+                display_dirty = true;
+            }
+            ui.vertical_separator();
+            // 操作按钮
+            let pause_label = if session.paused {
+                tr("继续", "Resume")
+            } else {
+                tr("暂停", "Pause")
+            };
+            if ui
+                .button(pause_label)
+                .small()
+                .tooltip(tr(
+                    "暂停/继续采集：暂停期间收到的数据不记录",
+                    "Pause/resume capture: data received while paused is not recorded",
+                ))
+                .clicked()
+            {
+                session.paused = !session.paused;
+            }
+            if session.paused {
+                ui.text(tr("已暂停", "Paused"))
+                    .text_sm()
+                    .text_color(theme.danger);
+            }
             if ui
                 .button(tr("清空", "Clear"))
                 .small()
@@ -136,6 +168,122 @@ pub(crate) fn receive_toolbar_ui(
                 ui.menu_separator();
                 if ui.menu_item(tr("上传", "Upload")).clicked() {
                     upload_log(ui, session, share, upload_url);
+                }
+            });
+            let more = ui
+                .button(tr("更多", "More"))
+                .small()
+                .tooltip(tr("更多显示与日志选项", "More display and log options"))
+                .response();
+            let rule_count = parse_highlight_rules(&session.log_keywords).len();
+            let rules_desc = if rule_count > 0 {
+                format!(
+                    "{} ({rule_count})",
+                    tr("编辑高亮关键字与颜色", "Edit highlight keywords and colors")
+                )
+            } else {
+                tr(
+                    "编辑高亮关键字与颜色",
+                    "Edit highlight keywords and colors",
+                )
+                .to_string()
+            };
+            let _ = ui.popover(&more).children(|ui| {
+                if ui
+                    .menu_item(tr("高亮规则", "Highlight Rules"))
+                    .description(rules_desc)
+                    .clicked()
+                {
+                    ui.open_dialog("highlight_rules");
+                }
+                ui.menu_separator();
+                if ui
+                    .menu_item(tr("时间差", "Delta"))
+                    .checked(session.show_delta)
+                    .description(tr(
+                        "显示与上一条日志的时间差（ΔT）",
+                        "Show time delta from the previous log entry (ΔT)",
+                    ))
+                    .clicked()
+                {
+                    session.show_delta = !session.show_delta;
+                    display_dirty = true;
+                }
+                if ui
+                    .menu_item(tr("显示发送", "Show TX"))
+                    .checked(session.show_tx)
+                    .description(tr(
+                        "在日志中显示发送内容",
+                        "Show sent data in the log",
+                    ))
+                    .clicked()
+                {
+                    session.show_tx = !session.show_tx;
+                    display_dirty = true;
+                }
+                if ui
+                    .menu_item(tr("提示", "Alert"))
+                    .checked(session.keyword_notify)
+                    .description(tr(
+                        "关键字命中时发出提示音并闪烁任务栏",
+                        "Play a sound and flash taskbar when a highlight keyword matches",
+                    ))
+                    .clicked()
+                {
+                    session.keyword_notify = !session.keyword_notify;
+                }
+                ui.menu_separator();
+                if ui
+                    .menu_item(tr("自动保存", "Auto Save"))
+                    .checked(session.auto_save)
+                    .description(tr(
+                        "实时写入 logs 目录（约 5MB 自动分片）",
+                        "Write log to the logs directory in real time (~5MB auto-split)",
+                    ))
+                    .clicked()
+                {
+                    session.auto_save = !session.auto_save;
+                    session.sync_auto_save();
+                    let message = if session.auto_save {
+                        format!(
+                            "{}: {}",
+                            tr("自动保存到", "Auto-saving to"),
+                            session
+                                .auto_save_path
+                                .as_ref()
+                                .map(|p| p.display().to_string())
+                                .unwrap_or_default()
+                        )
+                    } else {
+                        tr("已停止自动保存", "Auto-save stopped").to_string()
+                    };
+                    session.toast = Some(message);
+                }
+                ui.menu_separator();
+                if ui
+                    .menu_item(tr("历史日志", "Log History"))
+                    .description(tr(
+                        "查看自动保存的日志并按时间段导出",
+                        "Browse auto-saved logs and export by time range",
+                    ))
+                    .clicked()
+                {
+                    ui.open_dialog("log_history");
+                }
+                if ui
+                    .menu_item(tr("导入日志", "Import Log"))
+                    .description(tr(
+                        "导入日志文件并按当前协议重新解析",
+                        "Import a saved log and re-parse with the current protocol",
+                    ))
+                    .clicked()
+                {
+                    *pending_import = Some(session.id);
+                    ui.show_file_dialog(
+                        "import_log",
+                        FileDialog::open_file()
+                            .filter(tr("日志文件", "Log files"), &["txt", "log"]),
+                    );
                 }
             });
         });
@@ -296,152 +444,8 @@ fn offset_at_x(p: &cpui::Painter<'_>, font: Font, text: &str, rel_x: f32) -> usi
     if lo == 0 { 0 } else { bounds[lo - 1] }
 }
 
-pub(crate) fn log_ui(ui: &mut Ui<'_>, session: &mut Session, pending_import: &mut Option<usize>) {
+pub(crate) fn log_ui(ui: &mut Ui<'_>, session: &mut Session) {
     let theme = ui.theme();
-    let mut display_dirty = false;
-    ui.row()
-        .w_fill()
-        .gap(6.0)
-        .items_center()
-        .flex_wrap()
-        .children(|ui| {
-            ui.text(tr("搜索", "Search")).text_sm().muted();
-            if ui
-                .text_input(&mut session.log_search)
-                .w(150)
-                .placeholder(tr("过滤/高亮关键字", "Filter/highlight keyword"))
-                .clearable()
-                .changed()
-            {
-                display_dirty = true;
-            }
-            if ui
-                .checkbox(&mut session.filter_log, tr("仅显示匹配", "Matches Only"))
-                .tooltip(tr(
-                    "只显示包含搜索关键字的日志行",
-                    "Only show log lines containing the search keyword",
-                ))
-                .changed()
-            {
-                display_dirty = true;
-            }
-            ui.text(tr("高亮", "Highlight")).text_sm().muted();
-            if ui
-                .text_input(&mut session.log_keywords)
-                .w(120)
-                .placeholder(tr("关键字[:颜色]", "keyword[:color]"))
-                .tooltip(tr(
-                    "多个关键字用逗号分隔；可用 关键字:颜色 指定高亮色，如 error:red",
-                    "Separate keywords with commas; use keyword:color to set a color, e.g. error:red",
-                ))
-                .clearable()
-                .changed()
-            {
-                display_dirty = true;
-            }
-            if ui
-                .button(tr("规则", "Rules"))
-                .small()
-                .tooltip(tr("编辑高亮关键字与颜色", "Edit highlight keywords and colors"))
-                .clicked()
-            {
-                ui.open_dialog("highlight_rules");
-            }
-            ui.checkbox(&mut session.keyword_notify, tr("提示", "Alert"))
-                .tooltip(tr(
-                    "收到匹配高亮关键字的 RX 数据时发出提示音并闪烁任务栏",
-                    "Play a sound and flash taskbar when RX data matches a highlight keyword",
-                ))
-                .changed();
-            ui.vertical_separator();
-            let pause_label = if session.paused {
-                tr("继续", "Resume")
-            } else {
-                tr("暂停", "Pause")
-            };
-            if ui
-                .button(pause_label)
-                .small()
-                .tooltip(tr(
-                    "暂停/继续采集：暂停期间收到的数据不记录",
-                    "Pause/resume capture: data received while paused is not recorded",
-                ))
-                .clicked()
-            {
-                session.paused = !session.paused;
-            }
-            if session.paused {
-                ui.text(tr("已暂停", "Paused"))
-                    .text_sm()
-                    .text_color(theme.danger);
-            }
-            ui.vertical_separator();
-            if ui
-                .checkbox(&mut session.auto_save, tr("自动保存", "Auto Save"))
-                .tooltip(tr(
-                    "实时把日志写入 logs 目录（约 5MB 自动分片）",
-                    "Write log to the logs directory in real time (~5MB auto-split)",
-                ))
-                .changed()
-            {
-                session.sync_auto_save();
-                let message = if session.auto_save {
-                    format!(
-                        "{}: {}",
-                        tr("自动保存到", "Auto-saving to"),
-                        session
-                            .auto_save_path
-                            .as_ref()
-                            .map(|p| p.display().to_string())
-                            .unwrap_or_default()
-                    )
-                } else {
-                    tr("已停止自动保存", "Auto-save stopped").to_string()
-                };
-                session.toast = Some(message);
-            }
-            if session.auto_save {
-                if let Some(path) = &session.auto_save_path {
-                    ui.text(
-                        path.file_name()
-                            .map(|n| n.to_string_lossy().into_owned())
-                            .unwrap_or_default(),
-                    )
-                    .text_sm()
-                    .muted()
-                    .truncate();
-                }
-            }
-            if ui
-                .button(tr("历史", "History"))
-                .small()
-                .tooltip(tr(
-                    "查看自动保存的日志并按时间段导出",
-                    "Browse auto-saved logs and export by time range",
-                ))
-                .clicked()
-            {
-                ui.open_dialog("log_history");
-            }
-            if ui
-                .button(tr("导入", "Import"))
-                .small()
-                .tooltip(tr(
-                    "导入已保存的日志文件；RX 数据会按当前协议重新解析并进入可视化",
-                    "Import a saved log file; RX data is re-parsed with the current protocol and fed to visualization",
-                ))
-                .clicked()
-            {
-                *pending_import = Some(session.id);
-                ui.show_file_dialog(
-                    "import_log",
-                    FileDialog::open_file().filter(tr("日志文件", "Log files"), &["txt", "log"]),
-                );
-            }
-        });
-    if display_dirty {
-        session.rebuild_rows();
-    }
     if session.rows.is_empty() {
         session.log_hovered = false;
         session.log_selecting = false;

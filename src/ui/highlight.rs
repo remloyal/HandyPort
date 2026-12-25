@@ -100,5 +100,8 @@ pub(crate) fn highlight_dialog_ui(ui: &mut Ui<'_>, session: &mut Session) {
     if apply {
         session.log_keywords = format_highlight_rules(&session.highlight_editor);
         session.rebuild_rows();
+        if session.numeric_viz() {
+            session.rebuild_wave_from_log();
+        }
     }
 }

@@ -560,6 +560,7 @@ pub(crate) fn send_ui(
                     if ui
                         .number_input(&mut session.auto_interval_ms, 10..=600_000)
                         .step(10)
+                        .no_steppers()
                         .w(78)
                         .tooltip(tr("循环发送间隔（毫秒）", "Loop send interval (ms)"))
                         .changed()
