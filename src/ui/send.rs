@@ -606,6 +606,10 @@ pub(crate) fn modbus_ui(ui: &mut Ui<'_>, session: &mut Session) {
                 .tooltip("按当前组帧内容定时发送请求")
                 .changed()
             {
+                if session.modbus_poll {
+                    session.modbus_slave = false;
+                    session.reset_modbus_slave();
+                }
                 session.reset_modbus_poll();
             }
             if session.modbus_poll {
@@ -619,6 +623,26 @@ pub(crate) fn modbus_ui(ui: &mut Ui<'_>, session: &mut Session) {
                     session.reset_modbus_poll();
                 }
                 ui.text("ms").text_sm().muted();
+            }
+            ui.vertical_separator();
+            if ui
+                .checkbox(&mut session.modbus_slave, "从站模拟")
+                .tooltip("启用后自动解析 Modbus 请求并按从站数据回复匹配地址的请求")
+                .changed()
+            {
+                if session.modbus_slave {
+                    session.modbus_poll = false;
+                    session.reset_modbus_poll();
+                }
+                session.reset_modbus_slave();
+            }
+            if ui
+                .button("从站数据")
+                .small()
+                .tooltip("设置从机地址与线圈/寄存器数据")
+                .clicked()
+            {
+                ui.open_dialog("modbus_slave");
             }
             if let Some(err) = &session.modbus_build.error {
                 ui.text(err).text_sm().text_color(theme.danger);

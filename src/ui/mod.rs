@@ -5,6 +5,7 @@ pub mod connection;
 pub mod highlight;
 pub mod history;
 pub mod log;
+pub mod modbus_slave;
 pub mod script;
 pub mod settings;
 pub mod send;

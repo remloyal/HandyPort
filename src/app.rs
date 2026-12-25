@@ -17,6 +17,7 @@ use crate::ui::connection::{connection_ui, refresh_hid};
 use crate::ui::auto_reply::auto_reply_dialog_ui;
 use crate::ui::highlight::highlight_dialog_ui;
 use crate::ui::history::history_dialog_ui;
+use crate::ui::modbus_slave::modbus_slave_dialog_ui;
 use crate::ui::script::script_dialog_ui;
 use crate::ui::settings::settings_ui;
 use crate::ui::log::{log_ui, receive_toolbar_ui};
@@ -1056,6 +1057,7 @@ impl cpui::App for App {
         let active_idx = self.active_index();
         if let Some(session) = self.sessions.get_mut(active_idx) {
             auto_reply_dialog_ui(ui, session);
+            modbus_slave_dialog_ui(ui, session);
             script_dialog_ui(ui, session);
             highlight_dialog_ui(ui, session);
             history_dialog_ui(

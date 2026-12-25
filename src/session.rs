@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use chrono::{Local, TimeZone};
 use regex::Regex;
 
-use crate::modbus::{ModbusBuilder, ModbusParser};
+use crate::modbus::{ModbusBuilder, ModbusParser, SlaveStore};
 pub use crate::session_types::*;
 use crate::spectrum::SpectrumWindow;
 use crate::storage::SessionState;
@@ -165,6 +165,14 @@ pub struct Session {
     pub modbus_poll: bool,
     pub modbus_poll_ms: u32,
     modbus_poll_next: Option<Instant>,
+    /// Modbus 从站模拟：自动响应匹配从机地址的请求。
+    pub modbus_slave: bool,
+    pub modbus_slave_addr: u8,
+    pub modbus_slave_regs_text: String,
+    pub modbus_slave_coils_text: String,
+    pub(crate) modbus_slave_store: SlaveStore,
+    pub modbus_slave_error: Option<String>,
+    modbus_slave_rx: ModbusParser,
 
     pub last_error: Option<String>,
     /// 待显示的一次性错误提示。
@@ -273,6 +281,13 @@ impl Session {
             modbus_poll: false,
             modbus_poll_ms: 1000,
             modbus_poll_next: None,
+            modbus_slave: false,
+            modbus_slave_addr: 1,
+            modbus_slave_regs_text: String::new(),
+            modbus_slave_coils_text: String::new(),
+            modbus_slave_store: SlaveStore::default(),
+            modbus_slave_error: None,
+            modbus_slave_rx: ModbusParser::new(true),
             last_error: None,
             toast: None,
         }
@@ -317,6 +332,10 @@ impl Session {
             auto_reply_rules: self.auto_reply_rules.clone(),
             script_enabled: self.script_enabled,
             script_source: self.script_source.clone(),
+            modbus_slave: self.modbus_slave,
+            modbus_slave_addr: self.modbus_slave_addr,
+            modbus_slave_regs_text: self.modbus_slave_regs_text.clone(),
+            modbus_slave_coils_text: self.modbus_slave_coils_text.clone(),
         }
     }
 
@@ -356,6 +375,15 @@ impl Session {
         self.script_enabled = state.script_enabled;
         self.script_source = state.script_source.clone();
         self.apply_script();
+        self.modbus_slave = state.modbus_slave;
+        self.modbus_slave_addr = if (1..=247).contains(&state.modbus_slave_addr) {
+            state.modbus_slave_addr
+        } else {
+            1
+        };
+        self.modbus_slave_regs_text = state.modbus_slave_regs_text.clone();
+        self.modbus_slave_coils_text = state.modbus_slave_coils_text.clone();
+        self.apply_modbus_slave_data();
         self.reconnect_at = None;
         // 运行时状态保持默认
         self.status = Status::Closed;
@@ -819,15 +847,27 @@ impl Session {
         }
         self.push_entry(EntryKind::Rx, bytes.clone(), report_id);
         if self.protocol == Protocol::ModbusRtu {
-            let frames = self.modbus_rx.push(&bytes);
-            for frame in frames {
-                self.last_modbus = Some(frame.summary.clone());
-                if self.numeric_viz() {
-                    for value in frame.values {
-                        self.wave.push(value);
+            if self.modbus_slave {
+                let frames = self.modbus_slave_rx.push(&bytes);
+                for frame in frames {
+                    self.push_note(format!("Modbus 请求: {}", frame.summary), EntryKind::Note);
+                    if frame.raw[0] == 0 || frame.raw[0] == self.modbus_slave_addr {
+                        if let Some(resp) = self.modbus_slave_store.handle_request(&frame.raw) {
+                            self.send_slave_response(resp);
+                        }
                     }
                 }
-                self.push_note(format!("Modbus 响应: {}", frame.summary), EntryKind::Note);
+            } else {
+                let frames = self.modbus_rx.push(&bytes);
+                for frame in frames {
+                    self.last_modbus = Some(frame.summary.clone());
+                    if self.numeric_viz() {
+                        for value in frame.values {
+                            self.wave.push(value);
+                        }
+                    }
+                    self.push_note(format!("Modbus 响应: {}", frame.summary), EntryKind::Note);
+                }
             }
         } else if self.numeric_viz() {
             let display_bytes: &[u8] =
@@ -844,4 +884,36 @@ impl Session {
         self.finish_script_actions(actions);
     }
 
+    /// 按文本重新加载从站线圈/寄存器数据，并清空请求解析缓冲。
+    pub fn apply_modbus_slave_data(&mut self) {
+        match self
+            .modbus_slave_store
+            .apply_text(&self.modbus_slave_coils_text, &self.modbus_slave_regs_text)
+        {
+            Ok(()) => self.modbus_slave_error = None,
+            Err(e) => self.modbus_slave_error = Some(e),
+        }
+        self.modbus_slave_rx.reset();
+    }
+
+    /// 清空从站请求解析缓冲与错误提示（切换开关时调用）。
+    pub fn reset_modbus_slave(&mut self) {
+        self.modbus_slave_rx.reset();
+        self.modbus_rx.reset();
+        self.modbus_slave_error = None;
+    }
+
+    /// 直接向后台线程发送从站响应，不经过请求解析和发送前脚本。
+    fn send_slave_response(&mut self, data: Vec<u8>) {
+        if self.send_chunk_raw(data.clone()) {
+            let report_id = if self.kind == Kind::Hid
+                && self.hid_info.as_ref().is_some_and(|info| info.numbered)
+            {
+                Some(self.hid.report_id)
+            } else {
+                None
+            };
+            self.push_entry(EntryKind::Tx, data, report_id);
+        }
+    }
 }

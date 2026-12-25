@@ -81,6 +81,18 @@ pub struct SessionState {
     pub script_enabled: bool,
     #[serde(default)]
     pub script_source: String,
+    #[serde(default)]
+    pub modbus_slave: bool,
+    #[serde(default = "default_modbus_slave_addr")]
+    pub modbus_slave_addr: u8,
+    #[serde(default)]
+    pub modbus_slave_regs_text: String,
+    #[serde(default)]
+    pub modbus_slave_coils_text: String,
+}
+
+fn default_modbus_slave_addr() -> u8 {
+    1
 }
 
 impl Default for SessionState {

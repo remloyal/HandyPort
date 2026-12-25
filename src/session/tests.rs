@@ -615,6 +615,67 @@
         assert_eq!(session.wave.len(), 2);
         assert_eq!(session.rx_bytes, 9);
     }
+
+    #[test]
+    fn modbus_slave_responds_to_requests() {
+        let mut session = Session::new(1, "测试".to_string());
+        session.protocol = Protocol::ModbusRtu;
+        session.modbus_slave = true;
+        session.modbus_slave_regs_text = "0x1234, 7".to_string();
+        session.apply_modbus_slave_data();
+        assert!(session.modbus_slave_error.is_none());
+        session.status = Status::Open("测试".to_string());
+        let (tx, rx) = std::sync::mpsc::channel();
+        session.cmd_tx = Some(tx);
+
+        let req = crate::modbus::build_frame(1, 3, &[0, 0, 0, 2]);
+        session.on_rx(req, None);
+        match rx.try_recv().unwrap() {
+            WorkerCmd::Write(data) => assert_eq!(
+                data,
+                crate::modbus::build_frame(1, 3, &[4, 0x12, 0x34, 0, 7])
+            ),
+            _ => panic!("应发送从站响应"),
+        }
+        assert_eq!(session.tx_bytes, 9);
+        assert!(session.rows.iter().any(|row| row.text.contains("Modbus 请求")));
+        assert!(!session.rows.iter().any(|row| row.text.contains("Modbus 响应")));
+
+        // 地址不匹配时不回复，但仍记录请求
+        let req = crate::modbus::build_frame(2, 3, &[0, 0, 0, 1]);
+        session.on_rx(req, None);
+        assert!(rx.try_recv().is_err());
+
+        session.modbus_slave_regs_text = "bad".to_string();
+        session.apply_modbus_slave_data();
+        assert!(session.modbus_slave_error.is_some());
+    }
+
+    #[test]
+    fn modbus_slave_state_roundtrip_and_defaults() {
+        let state: SessionState = serde_json::from_str(r#"{"title":"t"}"#).unwrap();
+        assert!(!state.modbus_slave);
+        assert_eq!(state.modbus_slave_addr, 1);
+        assert!(state.modbus_slave_regs_text.is_empty());
+        assert!(state.modbus_slave_coils_text.is_empty());
+
+        let mut session = Session::new(1, "测试".to_string());
+        session.modbus_slave = true;
+        session.modbus_slave_addr = 5;
+        session.modbus_slave_regs_text = "0x1234, 1".to_string();
+        session.modbus_slave_coils_text = "1,0,1".to_string();
+        let state = session.to_state();
+        let mut restored = Session::new(2, "恢复".to_string());
+        restored.apply_state(&state);
+        assert!(restored.modbus_slave);
+        assert_eq!(restored.modbus_slave_addr, 5);
+        assert_eq!(restored.modbus_slave_regs_text, "0x1234, 1");
+        assert_eq!(restored.modbus_slave_coils_text, "1,0,1");
+        assert_eq!(restored.modbus_slave_store.registers[0], 0x1234);
+        assert_eq!(restored.modbus_slave_store.registers[1], 1);
+        assert_eq!(&restored.modbus_slave_store.coils[..3], &[true, false, true]);
+        assert!(restored.modbus_slave_error.is_none());
+    }
     #[test]
     fn auto_reply_rules_match_and_queue() {
         let mut session = Session::new(1, "测试".to_string());

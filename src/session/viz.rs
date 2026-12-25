@@ -299,6 +299,7 @@ impl Session {
     pub fn reset_protocol(&mut self) {
         self.modbus_rx.reset();
         self.modbus_tx.reset();
+        self.modbus_slave_rx.reset();
         self.last_modbus = None;
         self.custom_buf.clear();
     }

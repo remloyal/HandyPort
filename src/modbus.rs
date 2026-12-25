@@ -481,6 +481,206 @@ impl ModbusBuilder {
     }
 }
 
+/// Modbus 从站模拟的数据存储：线圈与寄存器各至少 256 个。
+#[derive(Clone, Debug)]
+pub struct SlaveStore {
+    pub coils: Vec<bool>,
+    pub registers: Vec<u16>,
+}
+
+impl Default for SlaveStore {
+    fn default() -> Self {
+        Self {
+            coils: vec![false; 256],
+            registers: vec![0; 256],
+        }
+    }
+}
+
+impl SlaveStore {
+    /// 从文本加载数据：空文本重置为 256 个默认值；非空则替换并补足到至少 256 个。
+    /// 线圈或寄存器任一解析失败时不修改现有数据。
+    pub fn apply_text(&mut self, coils_text: &str, regs_text: &str) -> Result<(), String> {
+        let mut coils = if coils_text.trim().is_empty() {
+            vec![false; 256]
+        } else {
+            let mut parsed = parse_bit_list(coils_text)?;
+            parsed.resize(parsed.len().max(256), false);
+            parsed
+        };
+        let mut registers = if regs_text.trim().is_empty() {
+            vec![0u16; 256]
+        } else {
+            let mut parsed = parse_u16_list(regs_text)?;
+            parsed.resize(parsed.len().max(256), 0);
+            parsed
+        };
+        std::mem::swap(&mut self.coils, &mut coils);
+        std::mem::swap(&mut self.registers, &mut registers);
+        Ok(())
+    }
+
+    /// 处理一帧请求，返回响应帧；CRC 错误、过短或广播地址不响应。
+    pub fn handle_request(&mut self, request: &[u8]) -> Option<Vec<u8>> {
+        if request.len() < 4 || !crc_ok(request) {
+            return None;
+        }
+        let addr = request[0];
+        let broadcast = addr == 0;
+        let fc = request[1];
+        let payload = &request[2..request.len() - 2];
+        let exception = |code: u8| {
+            if broadcast {
+                None
+            } else {
+                Some(build_frame(addr, fc | 0x80, &[code]))
+            }
+        };
+        let reply = |fc: u8, body: &[u8]| {
+            if broadcast {
+                None
+            } else {
+                Some(build_frame(addr, fc, body))
+            }
+        };
+
+        match fc {
+            1 | 2 => {
+                if payload.len() != 4 {
+                    return exception(3);
+                }
+                let start = be16(payload, 0) as usize;
+                let qty = be16(payload, 2) as usize;
+                if !(1..=2000).contains(&qty) {
+                    return exception(3);
+                }
+                if start + qty > self.coils.len() {
+                    return exception(2);
+                }
+                let byte_count = qty.div_ceil(8);
+                let mut data = vec![0u8; byte_count];
+                for i in 0..qty {
+                    if self.coils[start + i] {
+                        data[i / 8] |= 1 << (i % 8);
+                    }
+                }
+                let mut body = vec![byte_count as u8];
+                body.extend_from_slice(&data);
+                reply(fc, &body)
+            }
+            3 | 4 => {
+                if payload.len() != 4 {
+                    return exception(3);
+                }
+                let start = be16(payload, 0) as usize;
+                let qty = be16(payload, 2) as usize;
+                if !(1..=125).contains(&qty) {
+                    return exception(3);
+                }
+                if start + qty > self.registers.len() {
+                    return exception(2);
+                }
+                let mut body = Vec::with_capacity(1 + qty * 2);
+                body.push((qty * 2) as u8);
+                for i in 0..qty {
+                    body.extend_from_slice(&self.registers[start + i].to_be_bytes());
+                }
+                reply(fc, &body)
+            }
+            5 => {
+                if payload.len() != 4 {
+                    return exception(3);
+                }
+                let index = be16(payload, 0) as usize;
+                if index >= self.coils.len() {
+                    return exception(2);
+                }
+                let on = match be16(payload, 2) {
+                    0xFF00 => true,
+                    0x0000 => false,
+                    _ => return exception(3),
+                };
+                self.coils[index] = on;
+                if broadcast {
+                    None
+                } else {
+                    Some(request.to_vec())
+                }
+            }
+            6 => {
+                if payload.len() != 4 {
+                    return exception(3);
+                }
+                let index = be16(payload, 0) as usize;
+                if index >= self.registers.len() {
+                    return exception(2);
+                }
+                self.registers[index] = be16(payload, 2);
+                if broadcast {
+                    None
+                } else {
+                    Some(request.to_vec())
+                }
+            }
+            0x0F => {
+                if payload.len() < 5 {
+                    return exception(3);
+                }
+                let start_u16 = be16(payload, 0);
+                let start = start_u16 as usize;
+                let qty_u16 = be16(payload, 2);
+                let qty = qty_u16 as usize;
+                let byte_count = payload[4] as usize;
+                if qty == 0
+                    || qty > 1968
+                    || byte_count != qty.div_ceil(8)
+                    || payload.len() != 5 + byte_count
+                {
+                    return exception(3);
+                }
+                if start + qty > self.coils.len() {
+                    return exception(2);
+                }
+                for i in 0..qty {
+                    self.coils[start + i] = payload[5 + i / 8] & (1 << (i % 8)) != 0;
+                }
+                let mut body = Vec::with_capacity(4);
+                body.extend_from_slice(&start_u16.to_be_bytes());
+                body.extend_from_slice(&qty_u16.to_be_bytes());
+                reply(0x0F, &body)
+            }
+            0x10 => {
+                if payload.len() < 5 {
+                    return exception(3);
+                }
+                let start_u16 = be16(payload, 0);
+                let start = start_u16 as usize;
+                let qty_u16 = be16(payload, 2);
+                let qty = qty_u16 as usize;
+                let byte_count = payload[4] as usize;
+                if qty == 0
+                    || qty > 123
+                    || byte_count != qty * 2
+                    || payload.len() != 5 + byte_count
+                {
+                    return exception(3);
+                }
+                if start + qty > self.registers.len() {
+                    return exception(2);
+                }
+                for i in 0..qty {
+                    self.registers[start + i] = be16(payload, 5 + i * 2);
+                }
+                let mut body = Vec::with_capacity(4);
+                body.extend_from_slice(&start_u16.to_be_bytes());
+                body.extend_from_slice(&qty_u16.to_be_bytes());
+                reply(0x10, &body)
+            }
+            _ => exception(1),
+        }
+    }
+}
+
 /// 解析线圈值列表（1/0 或 on/off，逗号/空白分隔）。
 pub fn parse_bit_list(text: &str) -> Result<Vec<bool>, String> {
     let mut bits = Vec::new();
@@ -601,5 +801,236 @@ mod tests {
         b.fc = 5;
         b.quantity = 2;
         assert!(b.build().is_err());
+    }
+
+    #[test]
+    fn slave_store_apply_text_resets_and_validates() {
+        let mut store = SlaveStore::default();
+        assert_eq!(store.coils.len(), 256);
+        assert_eq!(store.registers.len(), 256);
+        assert!(store.coils.iter().all(|bit| !*bit));
+        assert!(store.registers.iter().all(|value| *value == 0));
+
+        store.apply_text("1,0,1", "0x1234 5").unwrap();
+        assert_eq!(store.coils.len(), 256);
+        assert_eq!(&store.coils[..4], &[true, false, true, false]);
+        assert!(store.coils[4..].iter().all(|bit| !*bit));
+        assert_eq!(&store.registers[..3], &[0x1234, 5, 0]);
+
+        // 解析失败时不修改现有数据
+        assert!(store.apply_text("1", "bad").is_err());
+        assert_eq!(&store.registers[..2], &[0x1234, 5]);
+
+        // 空文本重置为 256 个默认值
+        store.apply_text("", "").unwrap();
+        assert_eq!(store.coils.len(), 256);
+        assert!(store.coils.iter().all(|bit| !*bit));
+        assert!(store.registers.iter().all(|value| *value == 0));
+
+        // 超过 256 个时保留实际长度
+        let many = vec!["1"; 300].join(",");
+        let regs = vec!["7"; 270].join(" ");
+        store.apply_text(&many, &regs).unwrap();
+        assert_eq!(store.coils.len(), 300);
+        assert_eq!(store.registers.len(), 270);
+    }
+
+    #[test]
+    fn slave_reads_registers_and_writes_single_register() {
+        let mut store = SlaveStore::default();
+        store.apply_text("", "0x1234, 0xABCD, 7").unwrap();
+
+        // 03 读保持寄存器
+        let req = build_frame(1, 3, &[0, 0, 0, 3]);
+        let resp = store.handle_request(&req).unwrap();
+        assert_eq!(resp, build_frame(1, 3, &[6, 0x12, 0x34, 0xAB, 0xCD, 0, 7]));
+        assert!(crc_ok(&resp));
+
+        // 04 读输入寄存器共用寄存器存储
+        let req = build_frame(1, 4, &[0, 1, 0, 2]);
+        assert_eq!(
+            store.handle_request(&req).unwrap(),
+            build_frame(1, 4, &[4, 0xAB, 0xCD, 0, 7])
+        );
+
+        // 06 写单个寄存器后 03 读回
+        let req = build_frame(1, 6, &[0, 2, 0x56, 0x78]);
+        assert_eq!(store.handle_request(&req).unwrap(), req);
+        let req = build_frame(1, 3, &[0, 2, 0, 1]);
+        assert_eq!(
+            store.handle_request(&req).unwrap(),
+            build_frame(1, 3, &[2, 0x56, 0x78])
+        );
+    }
+
+    #[test]
+    fn slave_reads_and_writes_coils() {
+        let mut store = SlaveStore::default();
+        store.apply_text("1,0,0,1", "").unwrap();
+
+        // 01 读线圈：LSB 在前，bit0 与 bit3 为 1
+        let req = build_frame(1, 1, &[0, 0, 0, 4]);
+        assert_eq!(
+            store.handle_request(&req).unwrap(),
+            build_frame(1, 1, &[1, 0b0000_1001])
+        );
+        // 02 读离散输入共用线圈存储
+        let req = build_frame(1, 2, &[0, 1, 0, 2]);
+        assert_eq!(
+            store.handle_request(&req).unwrap(),
+            build_frame(1, 2, &[1, 0])
+        );
+
+        // 05 写单个线圈 ON，回显请求
+        let req = build_frame(1, 5, &[0, 1, 0xFF, 0x00]);
+        assert_eq!(store.handle_request(&req).unwrap(), req);
+        assert!(store.coils[1]);
+
+        // 0F 写多个线圈：起始 2，数量 4，数据 1,0,1,0
+        let req = build_frame(1, 0x0F, &[0, 2, 0, 4, 1, 0b0000_0101]);
+        assert_eq!(
+            store.handle_request(&req).unwrap(),
+            build_frame(1, 0x0F, &[0, 2, 0, 4])
+        );
+        // 读回起始 1 数量 4：1,1,0,1 => LSB 在前 0b0000_1011
+        let req = build_frame(1, 1, &[0, 1, 0, 4]);
+        assert_eq!(
+            store.handle_request(&req).unwrap(),
+            build_frame(1, 1, &[1, 0b0000_1011])
+        );
+    }
+
+    #[test]
+    fn slave_writes_multiple_registers() {
+        let mut store = SlaveStore::default();
+        let req = build_frame(1, 0x10, &[0, 1, 0, 2, 4, 0x11, 0x11, 0x22, 0x22]);
+        assert_eq!(
+            store.handle_request(&req).unwrap(),
+            build_frame(1, 0x10, &[0, 1, 0, 2])
+        );
+        assert_eq!(store.registers[1], 0x1111);
+        assert_eq!(store.registers[2], 0x2222);
+        let req = build_frame(1, 3, &[0, 1, 0, 2]);
+        assert_eq!(
+            store.handle_request(&req).unwrap(),
+            build_frame(1, 3, &[4, 0x11, 0x11, 0x22, 0x22])
+        );
+    }
+
+    #[test]
+    fn slave_exceptions_for_bad_requests() {
+        let mut store = SlaveStore::default();
+
+        // 未支持功能码 -> 非法功能 0x01
+        let req = build_frame(1, 7, &[0, 0, 0, 1]);
+        assert_eq!(
+            store.handle_request(&req).unwrap(),
+            build_frame(1, 0x87, &[1])
+        );
+
+        // 读寄存器数量非法 -> 0x03；地址越界 -> 0x02
+        let req = build_frame(1, 3, &[0, 0, 0, 0]);
+        assert_eq!(
+            store.handle_request(&req).unwrap(),
+            build_frame(1, 0x83, &[3])
+        );
+        let req = build_frame(1, 3, &[0, 0, 0, 126]);
+        assert_eq!(
+            store.handle_request(&req).unwrap(),
+            build_frame(1, 0x83, &[3])
+        );
+        let req = build_frame(1, 3, &[0, 0xFF, 0, 2]);
+        assert_eq!(
+            store.handle_request(&req).unwrap(),
+            build_frame(1, 0x83, &[2])
+        );
+        // 读取长度不足
+        let req = build_frame(1, 3, &[0, 0]);
+        assert_eq!(
+            store.handle_request(&req).unwrap(),
+            build_frame(1, 0x83, &[3])
+        );
+
+        // 线圈读取数量越界 -> 0x03；地址越界 -> 0x02
+        let req = build_frame(1, 1, &[0, 0, 0x07, 0xD1]);
+        assert_eq!(
+            store.handle_request(&req).unwrap(),
+            build_frame(1, 0x81, &[3])
+        );
+        let req = build_frame(1, 1, &[0x01, 0x00, 0, 2]);
+        assert_eq!(
+            store.handle_request(&req).unwrap(),
+            build_frame(1, 0x81, &[2])
+        );
+
+        // 05 非法值 -> 0x03；地址越界 -> 0x02
+        let req = build_frame(1, 5, &[0, 0, 0x12, 0x34]);
+        assert_eq!(
+            store.handle_request(&req).unwrap(),
+            build_frame(1, 0x85, &[3])
+        );
+        let req = build_frame(1, 5, &[0x01, 0x00, 0xFF, 0x00]);
+        assert_eq!(
+            store.handle_request(&req).unwrap(),
+            build_frame(1, 0x85, &[2])
+        );
+
+        // 06 地址越界 -> 0x02
+        let req = build_frame(1, 6, &[0x01, 0x00, 0, 1]);
+        assert_eq!(
+            store.handle_request(&req).unwrap(),
+            build_frame(1, 0x86, &[2])
+        );
+
+        // 0F byte_count 不匹配、数量越界 -> 0x03
+        let req = build_frame(1, 0x0F, &[0, 0, 0, 9, 1, 0x01]);
+        assert_eq!(
+            store.handle_request(&req).unwrap(),
+            build_frame(1, 0x8F, &[3])
+        );
+        let req = build_frame(1, 0x0F, &[0, 0, 0x07, 0xB1, 1, 0x03]);
+        assert_eq!(
+            store.handle_request(&req).unwrap(),
+            build_frame(1, 0x8F, &[3])
+        );
+        // 10 byte_count 不匹配、数量越界 -> 0x03
+        let req = build_frame(1, 0x10, &[0, 0, 0, 1, 4, 0, 1]);
+        assert_eq!(
+            store.handle_request(&req).unwrap(),
+            build_frame(1, 0x90, &[3])
+        );
+        let req = build_frame(1, 0x10, &[0, 0, 0, 124, 248]);
+        assert_eq!(
+            store.handle_request(&req).unwrap(),
+            build_frame(1, 0x90, &[3])
+        );
+
+        // 0F/10 批量写地址越界 -> 0x02
+        let req = build_frame(1, 0x0F, &[0, 0xFF, 0, 2, 1, 0x03]);
+        assert_eq!(
+            store.handle_request(&req).unwrap(),
+            build_frame(1, 0x8F, &[2])
+        );
+        let req = build_frame(1, 0x10, &[0, 0xFF, 0, 2, 4, 0, 1, 0, 2]);
+        assert_eq!(
+            store.handle_request(&req).unwrap(),
+            build_frame(1, 0x90, &[2])
+        );
+    }
+
+    #[test]
+    fn slave_ignores_bad_crc_broadcast_and_short_frames() {
+        let mut store = SlaveStore::default();
+        let mut bad_crc = build_frame(1, 3, &[0, 0, 0, 1]);
+        *bad_crc.last_mut().unwrap() ^= 0xFF;
+        assert!(store.handle_request(&bad_crc).is_none());
+        assert!(store.handle_request(&[1, 3, 0]).is_none());
+
+        // 广播写请求不响应但会修改数据；广播读请求不响应
+        let broadcast = build_frame(0, 6, &[0, 0, 0, 9]);
+        assert!(store.handle_request(&broadcast).is_none());
+        assert_eq!(store.registers[0], 9);
+        let read = build_frame(0, 3, &[0, 0, 0, 1]);
+        assert!(store.handle_request(&read).is_none());
     }
 }
