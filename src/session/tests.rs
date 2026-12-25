@@ -741,23 +741,103 @@
     #[test]
     fn log_selection_range_and_copy() {
         let mut session = Session::new(1, "测试".to_string());
+        session.show_time = false;
         session.push_entry(EntryKind::Rx, b"one".to_vec(), None);
         session.push_entry(EntryKind::Rx, b"two".to_vec(), None);
         session.push_entry(EntryKind::Rx, b"three".to_vec(), None);
         let ids: Vec<u64> = session.rows.iter().map(|row| row.id).collect();
-        // 反向框选也按范围处理
-        session.log_sel_anchor = Some(ids[2]);
-        session.log_sel_end = Some(ids[0]);
-        assert_eq!(session.selected_log_range(), Some((ids[0], ids[2])));
+        assert_eq!(session.rows[0].text, "RX  one");
+        assert_eq!(session.rows[1].text, "RX  two");
+        assert_eq!(session.rows[2].text, "RX  three");
+
+        // 反向跨行选区：首行从第 2 字节开始，末行到第 5 字节结束
+        session.log_sel_anchor = Some(LogPos {
+            row: ids[2],
+            byte: 5,
+        });
+        session.log_sel_end = Some(LogPos {
+            row: ids[0],
+            byte: 2,
+        });
         assert_eq!(session.selected_log_count(), 3);
-        let text = session.copy_selected_text();
-        assert!(text.contains("one"));
-        assert!(text.contains("two"));
-        assert!(text.contains("three"));
+        assert_eq!(session.copy_selected_text(), "  one\r\nRX  two\r\nRX  t");
+
+        // 起止相同视为空选区
+        session.log_sel_anchor = Some(LogPos {
+            row: ids[0],
+            byte: 4,
+        });
+        session.log_sel_end = Some(LogPos {
+            row: ids[0],
+            byte: 4,
+        });
+        assert_eq!(session.selected_log_count(), 0);
+        assert_eq!(session.copy_selected_text(), "");
+
+        // 单行内部分选择
+        session.log_sel_anchor = Some(LogPos {
+            row: ids[0],
+            byte: 4,
+        });
+        session.log_sel_end = Some(LogPos {
+            row: ids[0],
+            byte: 7,
+        });
+        assert_eq!(session.selected_log_count(), 1);
+        assert_eq!(session.copy_selected_text(), "one");
+
         session.clear_log_selection();
         assert_eq!(session.selected_log_count(), 0);
         session.select_all_log();
+        assert_eq!(
+            session.log_sel_anchor,
+            Some(LogPos {
+                row: ids[0],
+                byte: 0
+            })
+        );
         assert_eq!(session.selected_log_count(), 3);
+        assert_eq!(
+            session.copy_selected_text(),
+            "RX  one\r\nRX  two\r\nRX  three"
+        );
+    }
+
+    #[test]
+    fn log_selection_copies_partial_single_and_cross_row() {
+        let mut session = Session::new(1, "测试".to_string());
+        session.show_time = false;
+        session.push_entry(EntryKind::Rx, "中文 abc".as_bytes().to_vec(), None);
+        session.push_entry(EntryKind::Rx, b"second".to_vec(), None);
+        let ids: Vec<u64> = session.rows.iter().map(|row| row.id).collect();
+        let first = &session.rows[0].text;
+        assert_eq!(first, "RX  中文 abc");
+
+        // 跨行选择：首行取 UTF-8 字符边界后的部分，末行取开头部分
+        let start = first.find('中').unwrap();
+        let end = first.len();
+        session.log_sel_anchor = Some(LogPos {
+            row: ids[0],
+            byte: start,
+        });
+        session.log_sel_end = Some(LogPos {
+            row: ids[1],
+            byte: 5,
+        });
+        assert_eq!(session.copy_selected_text(), "中文 abc\r\nRX  s");
+        assert_eq!(session.selected_log_count(), 2);
+
+        // 两端字节落在多字节字符中间时向前夹到字符边界
+        session.log_sel_anchor = Some(LogPos {
+            row: ids[0],
+            byte: start + 1,
+        });
+        session.log_sel_end = Some(LogPos {
+            row: ids[0],
+            byte: end,
+        });
+        assert_eq!(session.copy_selected_text(), "中文 abc");
+        assert_eq!(session.selected_log_count(), 1);
     }
 
     #[test]

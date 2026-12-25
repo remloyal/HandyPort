@@ -368,6 +368,13 @@ pub struct LogRow {
     pub highlight_color: Option<HighlightColor>,
 }
 
+/// 日志选区端点：行 id + 行内字节偏移（始终落在字符边界）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LogPos {
+    pub row: u64,
+    pub byte: usize,
+}
+
 /// 自定义解析字段的数值序列（多通道曲线用）。
 pub struct WaveChannel {
     pub name: String,

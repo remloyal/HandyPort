@@ -1,7 +1,7 @@
-use cpui::{FileDialog, Ui};
+use cpui::{FileDialog, Font, Rect, Sizing, Ui};
 
 use crate::i18n::tr;
-use crate::session::{DisplayMode, EncodingKind, EntryKind, HighlightColor, Session};
+use crate::session::{DisplayMode, EncodingKind, EntryKind, HighlightColor, LogPos, Session};
 use crate::share::LogShare;
 use crate::ui::selection_background;
 
@@ -85,8 +85,8 @@ pub(crate) fn receive_toolbar_ui(
                 .small()
                 .disabled(selected_count == 0)
                 .tooltip(tr(
-                    "复制框选的日志行；拖动日志文字可选中部分内容（Ctrl+C 或右键复制），拖动行号可选整行，Ctrl+A 全选",
-                    "Copy selected log rows; drag over log text to select partial text (Ctrl+C or right-click to copy), drag line numbers to select rows, Ctrl+A selects all",
+                    "拖动选中任意日志文字（可跨行），Ctrl+A 全选、Ctrl+C 复制",
+                    "Drag to select any log text across lines; Ctrl+A selects all, Ctrl+C copies",
                 ))
                 .clicked()
             {
@@ -278,6 +278,43 @@ fn highlight_color(theme: &cpui::Theme, color: HighlightColor) -> cpui::Color {
     }
 }
 
+const ROW_H: f32 = 20.0;
+const TOP_PAD: f32 = 4.0;
+const LEFT_PAD: f32 = 6.0;
+const LINE_NO_W: f32 = 44.0;
+const GAP: f32 = 8.0;
+const SCROLL_W: f32 = 8.0;
+
+fn clamp_char_boundary(text: &str, byte: usize) -> usize {
+    let mut b = byte.min(text.len());
+    while b > 0 && !text.is_char_boundary(b) {
+        b -= 1;
+    }
+    b
+}
+
+/// 按绘制宽度把行内 x 偏移换算成最近的字符边界字节偏移。
+fn offset_at_x(p: &cpui::Painter<'_>, font: Font, text: &str, rel_x: f32) -> usize {
+    if rel_x <= 0.0 {
+        return 0;
+    }
+    let bounds: Vec<usize> = text
+        .char_indices()
+        .map(|(i, ch)| i + ch.len_utf8())
+        .collect();
+    let mut lo = 0usize;
+    let mut hi = bounds.len();
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        if p.measure(font, &text[..bounds[mid]]) <= rel_x {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    if lo == 0 { 0 } else { bounds[lo - 1] }
+}
+
 pub(crate) fn log_ui(ui: &mut Ui<'_>, session: &mut Session, pending_import: &mut Option<usize>) {
     let theme = ui.theme();
     let mut display_dirty = false;
@@ -416,6 +453,8 @@ pub(crate) fn log_ui(ui: &mut Ui<'_>, session: &mut Session, pending_import: &mu
     if session.rows.is_empty() {
         session.log_hovered = false;
         session.log_selecting = false;
+        session.log_scroll_y = 0.0;
+        session.log_scroll_drag = None;
         ui.column()
             .w_fill()
             .h_fill()
@@ -432,126 +471,262 @@ pub(crate) fn log_ui(ui: &mut Ui<'_>, session: &mut Session, pending_import: &mu
         return;
     }
 
-    // 行级框选：按下某行作为锚点，拖动经过的行更新终点；Shift+点击可扩展
-    let selection_range = session.selected_log_range();
-    let anchor_before = session.log_sel_anchor;
-    let pressed = ui.input().pressed;
-    let released = ui.input().released;
-    let shift = ui.input().shift;
-    let mut pressed_row: Option<u64> = None;
-    let mut hovered_row: Option<u64> = None;
-    let mut text_pressed = false;
+    // 自绘日志区：字符级跨行选区、行号、搜索高亮与滚动条
+    let input_pointer = ui.input().pointer;
+    let input_pressed = ui.input().pressed;
+    let input_down = ui.input().down;
+    let input_released = ui.input().released;
+    let input_scroll = ui.input().scroll;
+    let input_shift = ui.input().shift;
 
     let rows = &session.rows;
-    let auto_scroll = session.auto_scroll;
     let selected_bg = selection_background(&theme);
     let search_needle = session.log_search.trim().to_lowercase();
     let searching = !search_needle.is_empty();
     let matched_bg = theme
         .background
         .mix(theme.accent, if theme.is_dark() { 0.22 } else { 0.16 });
-    let mut list = ui
-        .list(rows.len())
-        .estimated_row_height(22.0)
+
+    let mut sel_anchor = session.log_sel_anchor;
+    let mut sel_end = session.log_sel_end;
+    let mut selecting = session.log_selecting;
+    let mut scroll_y = session.log_scroll_y;
+    let mut scroll_drag = session.log_scroll_drag;
+    let mut auto_scroll = session.auto_scroll;
+    let mut hovered = false;
+
+    ui.column()
+        .w_fill()
         .h_fill()
         .bordered()
-        .rounded_md();
-    if auto_scroll {
-        list = list.stick_to_end();
-    }
-    let list_response = list.row_key(|row| rows[row].id).show(|ui, row| {
-        let entry = &rows[row];
-        let selected = selection_range.is_some_and(|(lo, hi)| entry.id >= lo && entry.id <= hi);
-        let matched = searching && entry.text.to_lowercase().contains(&search_needle);
-        let color = if let Some(highlight) = entry.highlight_color {
-            highlight_color(&theme, highlight)
-        } else if entry.highlight {
-            theme.warning
-        } else if matches!(entry.kind, EntryKind::Rx | EntryKind::Tx) && looks_like_json(&entry.text)
-        {
-            theme.success
-        } else {
-            match entry.kind {
-                EntryKind::Rx => theme.foreground,
-                EntryKind::Tx => theme.accent,
-                EntryKind::Note => theme.muted_foreground,
-                EntryKind::Error => theme.danger,
-            }
-        };
-        let (_, response) = ui
-            .row()
-            .w_fill()
-            .gap(8.0)
-            .items_start()
-            .px(6.0)
-            .when(selected, |row| {
-                row.bg(selected_bg).border(1, theme.accent).rounded_sm()
-            })
-            .when(!selected && matched, |row| row.bg(matched_bg).rounded_sm())
-            .children_with_response(|ui| {
-                let number_color = if selected {
-                    theme.accent
+        .rounded_md()
+        .children(|ui| {
+            let response = ui.canvas(Sizing::FILL, Sizing::FILL).paint(|p| {
+                let (w, h) = p.size();
+                let t = *p.theme();
+                let rect = p.response().rect();
+                let local_pointer = input_pointer.map(|(px, py)| (px - rect.x, py - rect.y));
+                p.rect(Rect::new(0.0, 0.0, w, h), t.surface);
+                if w <= 2.0 || h <= 2.0 {
+                    return;
+                }
+                let font = Font::mono(12.0);
+                let text_x = LEFT_PAD + LINE_NO_W + GAP;
+                let total_h = rows.len() as f32 * ROW_H + TOP_PAD * 2.0;
+                let max_scroll = (total_h - h).max(0.0);
+                if auto_scroll {
+                    scroll_y = max_scroll;
+                }
+                scroll_y = scroll_y.clamp(0.0, max_scroll);
+
+                let inside =
+                    local_pointer.is_some_and(|(x, y)| x >= 0.0 && x <= w && y >= 0.0 && y <= h);
+
+                // 滚动条几何（内容超出时显示）
+                let show_scrollbar = total_h > h && w > SCROLL_W + 2.0;
+                let track_x = w - SCROLL_W;
+                let track_y = 4.0;
+                let track_h = (h - 8.0).max(1.0);
+                let thumb_h = (track_h * h / total_h).max(24.0).min(track_h);
+                let initial_thumb_y = if max_scroll > 0.0 {
+                    track_y + scroll_y / max_scroll * (track_h - thumb_h)
                 } else {
-                    theme.muted_foreground
+                    track_y
                 };
-                ui.text(format!("{}", row + 1))
-                    .mono()
-                    .text_sm()
-                    .text_color(number_color)
-                    .w(28.0);
-                let text_response = ui
-                    .text(&entry.text)
-                    .mono()
-                    .text_sm()
-                    .text_color(color)
-                    .w_fill()
-                    .selectable()
-                    .response();
-                if pressed
-                    && ui
-                        .input()
-                        .pointer
-                        .is_some_and(|(x, y)| text_response.rect().contains(x, y))
-                {
-                    text_pressed = true;
+                let on_scrollbar = show_scrollbar
+                    && local_pointer.is_some_and(|(x, y)| {
+                        x >= track_x && x <= w && y >= track_y && y <= track_y + track_h
+                    });
+
+                if show_scrollbar {
+                    if input_pressed {
+                        if let Some((_, ly)) = local_pointer {
+                            if on_scrollbar && ly >= initial_thumb_y && ly <= initial_thumb_y + thumb_h
+                            {
+                                scroll_drag = Some(ly - initial_thumb_y);
+                            } else if on_scrollbar {
+                                let travel = (track_h - thumb_h).max(1.0);
+                                let ratio =
+                                    ((ly - track_y - thumb_h / 2.0) / travel).clamp(0.0, 1.0);
+                                scroll_y = ratio * max_scroll;
+                                scroll_drag = Some(thumb_h / 2.0);
+                                auto_scroll = false;
+                            }
+                        }
+                    }
+                    if input_down {
+                        if let (Some(offset), Some((_, ly))) = (scroll_drag, local_pointer) {
+                            let travel = (track_h - thumb_h).max(1.0);
+                            let ratio = ((ly - offset - track_y) / travel).clamp(0.0, 1.0);
+                            scroll_y = ratio * max_scroll;
+                            auto_scroll = false;
+                        }
+                    }
+                    if !input_down || input_released {
+                        scroll_drag = None;
+                    }
+                } else {
+                    scroll_drag = None;
+                }
+
+                // 滚轮滚动（正值为向下）
+                if inside && input_scroll != 0.0 {
+                    scroll_y = (scroll_y - input_scroll * 40.0).clamp(0.0, max_scroll);
+                    if scroll_y < max_scroll - 0.5 {
+                        auto_scroll = false;
+                    }
+                }
+                scroll_y = scroll_y.clamp(0.0, max_scroll);
+                let thumb_y = if max_scroll > 0.0 {
+                    track_y + scroll_y / max_scroll * (track_h - thumb_h)
+                } else {
+                    track_y
+                };
+
+                // 鼠标命中：仅在按下或拖选时计算，避免悬停时反复测量长行
+                let hit_pos = if input_pressed || selecting {
+                    local_pointer.and_then(|(lx, ly)| {
+                        if !inside || on_scrollbar || lx < 0.0 || ly < 0.0 {
+                            return None;
+                        }
+                        let idx_f = ((ly - TOP_PAD + scroll_y) / ROW_H).floor();
+                        if idx_f < 0.0 {
+                            return None;
+                        }
+                        let row = rows.get(idx_f as usize)?;
+                        let rel_x = (lx - text_x).max(0.0);
+                        let byte = offset_at_x(p, font, &row.text, rel_x);
+                        Some(LogPos { row: row.id, byte })
+                    })
+                } else {
+                    None
+                };
+
+                if input_pressed && !on_scrollbar {
+                    if let Some(pos) = hit_pos {
+                        if input_shift && sel_anchor.is_some() {
+                            sel_end = Some(pos);
+                        } else {
+                            sel_anchor = Some(pos);
+                            sel_end = Some(pos);
+                        }
+                        selecting = true;
+                    }
+                }
+                if selecting && input_down {
+                    if let Some(pos) = hit_pos {
+                        sel_end = Some(pos);
+                    }
+                }
+                if input_released {
+                    selecting = false;
+                }
+
+                let endpoints = match (sel_anchor, sel_end) {
+                    (Some(a), Some(b)) => Some(if (a.row, a.byte) <= (b.row, b.byte) {
+                        (a, b)
+                    } else {
+                        (b, a)
+                    }),
+                    _ => None,
+                };
+
+                let first_idx = ((scroll_y - TOP_PAD) / ROW_H).floor().max(0.0) as usize;
+                let last_idx =
+                    (first_idx + (h / ROW_H).ceil() as usize + 2).min(rows.len());
+                for idx in first_idx..last_idx {
+                    let row = &rows[idx];
+                    let y = TOP_PAD + idx as f32 * ROW_H - scroll_y;
+                    if searching && row.text.to_lowercase().contains(&search_needle) {
+                        p.rect(Rect::new(0.0, y, w, ROW_H), matched_bg);
+                    }
+                    let color = if let Some(highlight) = row.highlight_color {
+                        highlight_color(&t, highlight)
+                    } else if row.highlight {
+                        t.warning
+                    } else if matches!(row.kind, EntryKind::Rx | EntryKind::Tx)
+                        && looks_like_json(&row.text)
+                    {
+                        t.success
+                    } else {
+                        match row.kind {
+                            EntryKind::Rx => t.foreground,
+                            EntryKind::Tx => t.accent,
+                            EntryKind::Note => t.muted_foreground,
+                            EntryKind::Error => t.danger,
+                        }
+                    };
+                    let selected_span = endpoints.and_then(|(lo, hi)| {
+                        if row.id < lo.row || row.id > hi.row {
+                            return None;
+                        }
+                        let start = if row.id == lo.row {
+                            clamp_char_boundary(&row.text, lo.byte)
+                        } else {
+                            0
+                        };
+                        let end = if row.id == hi.row {
+                            clamp_char_boundary(&row.text, hi.byte)
+                        } else {
+                            row.text.len()
+                        };
+                        (start < end).then_some((start, end))
+                    });
+                    if let Some((start, end)) = selected_span {
+                        let x1 = p.measure(font, &row.text[..start]);
+                        let x2 = p.measure(font, &row.text[..end]);
+                        p.rect(
+                            Rect::new(
+                                text_x + x1,
+                                y + 1.0,
+                                (x2 - x1).max(1.0),
+                                ROW_H - 2.0,
+                            ),
+                            selected_bg,
+                        );
+                    }
+                    let overlaps = endpoints
+                        .is_some_and(|(lo, hi)| row.id >= lo.row && row.id <= hi.row);
+                    let number = format!("{}", idx + 1);
+                    let number_w = p.measure(font, &number);
+                    let number_color = if overlaps {
+                        t.accent
+                    } else {
+                        t.muted_foreground
+                    };
+                    p.text(
+                        font,
+                        (LEFT_PAD + (LINE_NO_W - number_w).max(0.0), y + 3.0),
+                        number,
+                        number_color,
+                    );
+                    p.text(font, (text_x, y + 3.0), &row.text, color);
+                }
+
+                if show_scrollbar {
+                    p.rect(
+                        Rect::new(track_x, track_y, 5.0, track_h),
+                        t.muted.alpha(0.35),
+                    );
+                    let thumb_color = if scroll_drag.is_some() {
+                        t.accent
+                    } else {
+                        t.border_strong
+                    };
+                    p.rect(Rect::new(track_x, thumb_y, 5.0, thumb_h), thumb_color);
                 }
             });
-        if response.hovered() {
-            hovered_row = Some(entry.id);
-            if pressed && !text_pressed {
-                pressed_row = Some(entry.id);
-            }
-        }
-    });
+            let rect = response.rect();
+            hovered = input_pointer.is_some_and(|(px, py)| rect.contains(px, py));
+        });
 
-    // 鼠标只要在日志内容区域（含行下方空白区域）就允许 Ctrl+A / Ctrl+C
-    let pointer_inside_list = ui
-        .input()
-        .pointer
-        .is_some_and(|(x, y)| list_response.rect().contains(x, y));
-    session.log_hovered = hovered_row.is_some() || pointer_inside_list;
-    if text_pressed {
-        // 在日志文字上按下：交给 cpui 文本选择，清空整行框选避免 Ctrl+C 冲突
-        session.log_sel_anchor = None;
-        session.log_sel_end = None;
-        session.log_selecting = false;
-    } else if let Some(id) = pressed_row {
-        if shift && anchor_before.is_some() {
-            session.log_sel_end = Some(id);
-        } else {
-            session.log_sel_anchor = Some(id);
-            session.log_sel_end = Some(id);
-        }
-        session.log_selecting = true;
-    }
-    if session.log_selecting {
-        if let Some(id) = hovered_row {
-            session.log_sel_end = Some(id);
-        }
-        if released {
-            session.log_selecting = false;
-        }
-    }
+    session.log_sel_anchor = sel_anchor;
+    session.log_sel_end = sel_end;
+    session.log_selecting = selecting;
+    session.log_scroll_y = scroll_y;
+    session.log_scroll_drag = scroll_drag;
+    session.auto_scroll = auto_scroll;
+    session.log_hovered = hovered;
 }
 
 /// 判断日志内容是否像 JSON（去掉前缀后以 { 或 [ 开头且含双引号），用于高亮成绿色。

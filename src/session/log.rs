@@ -1,46 +1,78 @@
 use super::*;
 
+fn clamp_char_boundary(text: &str, byte: usize) -> usize {
+    let mut b = byte.min(text.len());
+    while b > 0 && !text.is_char_boundary(b) {
+        b -= 1;
+    }
+    b
+}
+
 impl Session {
     pub fn clear_log(&mut self) {
         self.entries.clear();
         self.rows.clear();
         self.total_log_bytes = 0;
         self.clear_log_selection();
+        self.log_scroll_y = 0.0;
+        self.log_scroll_drag = None;
     }
 
-    /// 当前框选的行 id 范围（含首尾）。
-    pub fn selected_log_range(&self) -> Option<(u64, u64)> {
+    /// 选区按 (行 id, 字节偏移) 排序后的起止端点。
+    fn ordered_endpoints(&self) -> Option<(LogPos, LogPos)> {
         match (self.log_sel_anchor, self.log_sel_end) {
-            (Some(a), Some(b)) => Some((a.min(b), a.max(b))),
+            (Some(a), Some(b)) => {
+                if (a.row, a.byte) <= (b.row, b.byte) {
+                    Some((a, b))
+                } else {
+                    Some((b, a))
+                }
+            }
             _ => None,
         }
     }
 
+    /// 选区覆盖的行数（单行内选择也计 1 行）。
     pub fn selected_log_count(&self) -> usize {
-        let Some((lo, hi)) = self.selected_log_range() else {
+        let Some((lo, hi)) = self.ordered_endpoints() else {
             return 0;
         };
+        if lo == hi {
+            return 0;
+        }
         self.rows
             .iter()
-            .filter(|row| row.id >= lo && row.id <= hi)
+            .filter(|row| row.id >= lo.row && row.id <= hi.row)
             .count()
     }
 
-    /// 框选日志行的纯文本（每行以 CRLF 分隔）。
+    /// 选区纯文本：按行截取对应字节区间，行间以 CRLF 连接。
     pub fn copy_selected_text(&self) -> String {
-        let Some((lo, hi)) = self.selected_log_range() else {
+        let Some((lo, hi)) = self.ordered_endpoints() else {
             return String::new();
         };
-        let mut out = String::new();
-        for row in &self.rows {
-            if row.id >= lo && row.id <= hi {
-                if !out.is_empty() {
-                    out.push_str("\r\n");
-                }
-                out.push_str(&row.text);
-            }
+        if lo == hi {
+            return String::new();
         }
-        out
+        let mut parts: Vec<&str> = Vec::new();
+        for row in &self.rows {
+            if row.id < lo.row || row.id > hi.row {
+                continue;
+            }
+            let text = row.text.as_str();
+            let start = if row.id == lo.row {
+                clamp_char_boundary(text, lo.byte)
+            } else {
+                0
+            };
+            let end = if row.id == hi.row {
+                clamp_char_boundary(text, hi.byte)
+            } else {
+                text.len()
+            };
+            parts.push(&text[start..end.max(start)]);
+        }
+        parts.join("\r\n")
     }
 
     pub fn clear_log_selection(&mut self) {
@@ -52,8 +84,14 @@ impl Session {
     /// 全选当前日志行（Ctrl+A）。
     pub fn select_all_log(&mut self) {
         if let (Some(first), Some(last)) = (self.rows.front(), self.rows.back()) {
-            self.log_sel_anchor = Some(first.id);
-            self.log_sel_end = Some(last.id);
+            self.log_sel_anchor = Some(LogPos {
+                row: first.id,
+                byte: 0,
+            });
+            self.log_sel_end = Some(LogPos {
+                row: last.id,
+                byte: last.text.len(),
+            });
             self.log_selecting = false;
         }
     }

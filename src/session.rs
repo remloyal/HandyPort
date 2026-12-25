@@ -77,11 +77,13 @@ pub struct Session {
     next_id: u64,
     pub rx_bytes: u64,
     pub tx_bytes: u64,
-    // 日志多行框选
-    pub log_sel_anchor: Option<u64>,
-    pub log_sel_end: Option<u64>,
+    // 日志字符级选区（支持跨行）与视图滚动状态
+    pub log_sel_anchor: Option<LogPos>,
+    pub log_sel_end: Option<LogPos>,
     pub log_selecting: bool,
     pub log_hovered: bool,
+    pub log_scroll_y: f32,
+    pub log_scroll_drag: Option<f32>,
     /// 暂停采集（丢弃暂停期间的接收数据）。
     pub paused: bool,
     // 日志搜索/过滤与自动保存
@@ -251,6 +253,8 @@ impl Session {
             log_sel_end: None,
             log_selecting: false,
             log_hovered: false,
+            log_scroll_y: 0.0,
+            log_scroll_drag: None,
             paused: false,
             log_search: String::new(),
             filter_log: false,
