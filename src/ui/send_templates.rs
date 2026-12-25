@@ -35,6 +35,16 @@ fn template_preview(template: &SendTemplate) -> String {
     label
 }
 
+fn clear_editor(
+    edit_original: &mut Option<String>,
+    edit_name: &mut String,
+    edit_items: &mut Vec<SendTemplateItem>,
+) {
+    edit_name.clear();
+    edit_items.clear();
+    *edit_original = None;
+}
+
 pub(crate) fn send_templates_dialog_ui(
     ui: &mut Ui<'_>,
     session: &mut Session,
@@ -43,8 +53,11 @@ pub(crate) fn send_templates_dialog_ui(
     edit_name: &mut String,
     edit_items: &mut Vec<SendTemplateItem>,
     edit_original: &mut Option<String>,
+    editing: &mut bool,
 ) {
+    // 关闭后重置视图，下次打开回到列表页
     if !ui.is_dialog_open("send_templates") {
+        *editing = false;
         return;
     }
     let mut persist = false;
@@ -52,6 +65,7 @@ pub(crate) fn send_templates_dialog_ui(
     let mut send_idx: Option<usize> = None;
     let mut edit_idx: Option<usize> = None;
     let mut remove_idx: Option<usize> = None;
+    let mut save_editor = false;
     let rows: Vec<(String, String)> = templates
         .iter()
         .map(|t| (t.name.clone(), template_preview(t)))
@@ -59,180 +73,200 @@ pub(crate) fn send_templates_dialog_ui(
     ui.dialog("send_templates")
         .title(tr("发送模板", "Send Templates"))
         .children(|ui| {
-            ui.text(tr(
-                "每行可为命令或 Lua 脚本：命令支持变量 {{date}} {{time}} {{datetime}} {{timestamp}} {{ms}} {{count}}；Lua 行可多次调用 send(...) 或返回字符串，可用全局变量 count/date/time/datetime/timestamp/ms。延时为发送该行前等待的毫秒数。",
-                "Each row is a Command or Lua Script: commands support variables {{date}} {{time}} {{datetime}} {{timestamp}} {{ms}} {{count}}; Lua rows may call send(...) multiple times or return a string, with globals count/date/time/datetime/timestamp/ms. Delay is the wait in ms before sending that row.",
-            ))
-            .text_sm()
-            .muted();
-            ui.row().w_fill().gap(8.0).items_center().children(|ui| {
-                ui.text(tr("名称", "Name")).text_sm().muted();
-                ui.text_input(edit_name)
-                    .w_fill()
-                    .placeholder(tr("模板名称", "Template name"));
-            });
-            ui.row().w_fill().gap(4.0).items_center().children(|ui| {
-                ui.text(tr("启用", "On")).text_sm().muted().w(20);
-                ui.text(tr("类型", "Type")).text_sm().muted().w(96);
-                ui.text(tr("延时", "Delay")).text_sm().muted().w(56);
-                ui.text(tr("重复", "Repeat")).text_sm().muted().w(44);
-                ui.text(tr("描述", "Desc")).text_sm().muted().w_fill();
-                ui.text("").text_sm().w(26);
-            });
-            let mut remove_item: Option<usize> = None;
-            for (index, item) in edit_items.iter_mut().enumerate() {
-                let is_lua = item.kind == SendItemKind::Lua;
-                ui.column().w_fill().gap(4.0).children(|ui| {
-                    ui.row().w_fill().gap(4.0).items_center().children(|ui| {
-                        ui.checkbox(&mut item.enabled, "")
-                            .tooltip(tr("启用该行", "Enable this row"));
-                        let kind_opts = [
-                            (SendItemKind::Text, tr("命令", "Command")),
-                            (SendItemKind::Lua, tr("Lua 脚本", "Lua Script")),
-                        ];
-                        ui.select(&mut item.kind, &kind_opts)
-                            .w(96)
-                            .tooltip(tr("该行类型", "Row type"));
-                        ui.number_input(&mut item.delay_ms, 0..=60_000)
-                            .no_steppers()
-                            .w(56)
-                            .tooltip(tr(
-                                "发送该行前等待毫秒",
-                                "Milliseconds to wait before sending this row",
-                            ));
-                        ui.number_input(&mut item.repeat, 1..=999)
-                            .no_steppers()
-                            .w(44)
-                            .tooltip(tr("重复次数", "Repeat count"));
-                        ui.text_input(&mut item.description)
-                            .w_fill()
-                            .placeholder(tr("描述", "Desc"));
-                        if ui
-                            .button("×")
-                            .small()
-                            .tooltip(tr("删除该行", "Delete row"))
-                            .clicked()
-                        {
-                            remove_item = Some(index);
-                        }
-                    });
-                    ui.textarea(&mut item.data)
-                        .mono()
-                        .w_fill()
-                        .multiline(if is_lua { 3 } else { 2 })
-                        .placeholder(if is_lua {
-                            tr(
-                                "send(\"AT+...\")\n-- 可用 count/date/time/datetime/timestamp/ms",
-                                "send(\"AT+...\")\n-- available: count/date/time/datetime/timestamp/ms",
-                            )
-                        } else {
-                            tr("内容或变量", "Content or variable")
+            if !*editing {
+                // 列表视图
+                ui.text(tr(
+                    "每行可为命令或 Lua 脚本：命令支持变量 {{date}} {{time}} {{datetime}} {{timestamp}} {{ms}} {{count}}；Lua 行可多次调用 send(...) 或返回字符串，可用全局变量 count/date/time/datetime/timestamp/ms。延时为发送该行前等待的毫秒数。",
+                    "Each row is a Command or Lua Script: commands support variables {{date}} {{time}} {{datetime}} {{timestamp}} {{ms}} {{count}}; Lua rows may call send(...) multiple times or return a string, with globals count/date/time/datetime/timestamp/ms. Delay is the wait in ms before sending that row.",
+                ))
+                .text_sm()
+                .muted();
+                ui.row().w_fill().gap(8.0).items_center().children(|ui| {
+                    if ui
+                        .button(tr("+ 新建模板", "+ New Template"))
+                        .small()
+                        .clicked()
+                    {
+                        clear_editor(edit_original, edit_name, edit_items);
+                        edit_items.push(SendTemplateItem::default());
+                        *editing = true;
+                    }
+                    ui.spacer();
+                    if ui.button(tr("关闭", "Close")).small().clicked() {
+                        ui.close_dialog("send_templates");
+                    }
+                });
+                ui.separator();
+                if rows.is_empty() {
+                    ui.text(tr("暂无模板", "No templates yet")).text_sm().muted();
+                }
+                for (index, (name, preview)) in rows.iter().enumerate() {
+                    ui.row().w_fill().gap(6.0).items_center().children(|ui| {
+                        ui.column().w_fill().gap(2.0).children(|ui| {
+                            ui.text(name).text_sm().w_fill().truncate();
+                            ui.text(preview)
+                                .mono()
+                                .text_sm()
+                                .muted()
+                                .w_fill()
+                                .truncate();
                         });
-                });
-            }
-            if let Some(index) = remove_item {
-                edit_items.remove(index);
-            }
-            if edit_items.is_empty() {
-                ui.text(tr(
-                    "暂无发送行，点击“+ 添加行”创建",
-                    "No rows yet; click \"+ Add Row\" to add one",
-                ))
-                .text_sm()
-                .muted();
-            }
-            ui.row().w_fill().gap(8.0).items_center().children(|ui| {
-                if ui.button(tr("+ 添加行", "+ Add Row")).small().clicked() {
-                    edit_items.push(SendTemplateItem::default());
-                }
-                if ui
-                    .button(tr("保存模板", "Save Template"))
-                    .small()
-                    .primary()
-                    .clicked()
-                {
-                    let template_name = edit_name.trim().to_string();
-                    if !template_name.is_empty() {
-                        let content = edit_items
-                            .first()
-                            .map(|item| item.data.clone())
-                            .unwrap_or_default();
-                        let items = edit_items.clone();
-                        let position = edit_original
-                            .as_ref()
-                            .and_then(|original| templates.iter().position(|t| &t.name == original))
-                            .or_else(|| templates.iter().position(|t| t.name == template_name));
-                        if let Some(index) = position {
-                            let existing = &mut templates[index];
-                            existing.name = template_name;
-                            existing.content = content;
-                            existing.items = items;
-                            existing.normalize();
-                        } else {
-                            let mut template = SendTemplate {
-                                name: template_name,
-                                content,
-                                count: 0,
-                                items,
-                            };
-                            template.normalize();
-                            templates.push(template);
+                        if ui.button(tr("填入", "Fill")).small().clicked() {
+                            fill_idx = Some(index);
                         }
-                        edit_name.clear();
-                        edit_items.clear();
-                        *edit_original = None;
-                        persist = true;
-                        session.toast = Some(tr("模板已保存", "Template saved").to_string());
-                    }
+                        if ui.button(tr("发送", "Send")).small().clicked() {
+                            send_idx = Some(index);
+                        }
+                        if ui.button(tr("编辑", "Edit")).small().clicked() {
+                            edit_idx = Some(index);
+                        }
+                        if ui.button(tr("删除", "Delete")).small().clicked() {
+                            remove_idx = Some(index);
+                        }
+                    });
                 }
-                if ui.button(tr("清空", "Clear")).small().clicked() {
-                    edit_name.clear();
-                    edit_items.clear();
-                    *edit_original = None;
-                }
-                ui.spacer();
-                ui.text(tr(
-                    "同名模板会覆盖并保留使用次数",
-                    "Saving an existing name replaces it and keeps its usage count",
-                ))
+            } else {
+                // 编辑视图
+                ui.text(if edit_original.is_some() {
+                    tr("编辑模板", "Edit Template")
+                } else {
+                    tr("新建模板", "New Template")
+                })
                 .text_sm()
                 .muted();
-            });
-            ui.separator();
-            if rows.is_empty() {
-                ui.text(tr("暂无模板", "No templates yet")).text_sm().muted();
-            }
-            for (index, (name, preview)) in rows.iter().enumerate() {
-                ui.row().w_fill().gap(6.0).items_center().children(|ui| {
-                    ui.column().w_fill().gap(2.0).children(|ui| {
-                        ui.text(name).text_sm().w_fill().truncate();
-                        ui.text(preview)
+                ui.row().w_fill().gap(8.0).items_center().children(|ui| {
+                    ui.text(tr("名称", "Name")).text_sm().muted();
+                    ui.text_input(edit_name)
+                        .w_fill()
+                        .placeholder(tr("模板名称", "Template name"));
+                });
+                ui.row().w_fill().gap(4.0).items_center().children(|ui| {
+                    ui.text(tr("启用", "On")).text_sm().muted().w(20);
+                    ui.text(tr("类型", "Type")).text_sm().muted().w(96);
+                    ui.text(tr("延时", "Delay")).text_sm().muted().w(56);
+                    ui.text(tr("重复", "Repeat")).text_sm().muted().w(44);
+                    ui.text(tr("描述", "Desc")).text_sm().muted().w_fill();
+                    ui.text("").text_sm().w(26);
+                });
+                let mut remove_item: Option<usize> = None;
+                for (index, item) in edit_items.iter_mut().enumerate() {
+                    let is_lua = item.kind == SendItemKind::Lua;
+                    ui.column().w_fill().gap(4.0).children(|ui| {
+                        ui.row().w_fill().gap(4.0).items_center().children(|ui| {
+                            ui.checkbox(&mut item.enabled, "")
+                                .tooltip(tr("启用该行", "Enable this row"));
+                            let kind_opts = [
+                                (SendItemKind::Text, tr("命令", "Command")),
+                                (SendItemKind::Lua, tr("Lua 脚本", "Lua Script")),
+                            ];
+                            ui.select(&mut item.kind, &kind_opts)
+                                .w(96)
+                                .tooltip(tr("该行类型", "Row type"));
+                            ui.number_input(&mut item.delay_ms, 0..=60_000)
+                                .no_steppers()
+                                .w(56)
+                                .tooltip(tr(
+                                    "发送该行前等待毫秒",
+                                    "Milliseconds to wait before sending this row",
+                                ));
+                            ui.number_input(&mut item.repeat, 1..=999)
+                                .no_steppers()
+                                .w(44)
+                                .tooltip(tr("重复次数", "Repeat count"));
+                            ui.text_input(&mut item.description)
+                                .w_fill()
+                                .placeholder(tr("描述", "Desc"));
+                            if ui
+                                .button("×")
+                                .small()
+                                .tooltip(tr("删除该行", "Delete row"))
+                                .clicked()
+                            {
+                                remove_item = Some(index);
+                            }
+                        });
+                        ui.textarea(&mut item.data)
                             .mono()
-                            .text_sm()
-                            .muted()
                             .w_fill()
-                            .truncate();
+                            .multiline(if is_lua { 3 } else { 2 })
+                            .placeholder(if is_lua {
+                                tr(
+                                    "send(\"AT+...\")\n-- 可用 count/date/time/datetime/timestamp/ms",
+                                    "send(\"AT+...\")\n-- available: count/date/time/datetime/timestamp/ms",
+                                )
+                            } else {
+                                tr("内容或变量", "Content or variable")
+                            });
                     });
-                    if ui.button(tr("填入", "Fill")).small().clicked() {
-                        fill_idx = Some(index);
+                }
+                if let Some(index) = remove_item {
+                    edit_items.remove(index);
+                }
+                if edit_items.is_empty() {
+                    ui.text(tr(
+                        "暂无发送行，点击“+ 添加行”创建",
+                        "No rows yet; click \"+ Add Row\" to add one",
+                    ))
+                    .text_sm()
+                    .muted();
+                }
+                ui.row().w_fill().gap(8.0).items_center().children(|ui| {
+                    if ui.button(tr("+ 添加行", "+ Add Row")).small().clicked() {
+                        edit_items.push(SendTemplateItem::default());
                     }
-                    if ui.button(tr("发送", "Send")).small().clicked() {
-                        send_idx = Some(index);
+                    ui.spacer();
+                    if ui
+                        .button(tr("保存模板", "Save Template"))
+                        .small()
+                        .primary()
+                        .clicked()
+                    {
+                        save_editor = true;
                     }
-                    if ui.button(tr("编辑", "Edit")).small().clicked() {
-                        edit_idx = Some(index);
-                    }
-                    if ui.button(tr("删除", "Delete")).small().clicked() {
-                        remove_idx = Some(index);
+                    if ui.button(tr("取消", "Cancel")).small().clicked() {
+                        clear_editor(edit_original, edit_name, edit_items);
+                        *editing = false;
                     }
                 });
             }
-            ui.row().w_fill().justify_end().children(|ui| {
-                if ui.button(tr("关闭", "Close")).small().clicked() {
-                    ui.close_dialog("send_templates");
-                }
-            });
         });
+    if save_editor {
+        let template_name = edit_name.trim().to_string();
+        if template_name.is_empty() {
+            session.toast =
+                Some(tr("模板名称不能为空", "Template name cannot be empty").to_string());
+        } else {
+            let content = edit_items
+                .first()
+                .map(|item| item.data.clone())
+                .unwrap_or_default();
+            let items = edit_items.clone();
+            let position = edit_original
+                .as_ref()
+                .and_then(|original| templates.iter().position(|t| &t.name == original))
+                .or_else(|| templates.iter().position(|t| t.name == template_name));
+            if let Some(index) = position {
+                let existing = &mut templates[index];
+                existing.name = template_name;
+                existing.content = content;
+                existing.items = items;
+                existing.normalize();
+            } else {
+                let mut template = SendTemplate {
+                    name: template_name,
+                    content,
+                    count: 0,
+                    items,
+                };
+                template.normalize();
+                templates.push(template);
+            }
+            clear_editor(edit_original, edit_name, edit_items);
+            *editing = false;
+            persist = true;
+            session.toast = Some(tr("模板已保存", "Template saved").to_string());
+        }
+    }
     let now_ms = Local::now().timestamp_millis();
     if let Some(index) = fill_idx {
         if let Some(template) = templates.get_mut(index) {
@@ -360,6 +394,7 @@ pub(crate) fn send_templates_dialog_ui(
                     edit_items.push(SendTemplateItem::default());
                 }
             }
+            *editing = true;
         }
     }
     if let Some(index) = remove_idx {
