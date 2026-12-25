@@ -67,6 +67,8 @@ pub struct Session {
     pub show_tx: bool,
     pub auto_scroll: bool,
     pub protocol: Protocol,
+    /// 协议设置面板是否展开（位于视图标签下方）。
+    pub protocol_panel_open: bool,
 
     // 日志
     entries: VecDeque<LogEntry>,
@@ -235,6 +237,7 @@ impl Session {
             show_tx: true,
             auto_scroll: true,
             protocol: Protocol::Raw,
+            protocol_panel_open: true,
             entries: VecDeque::new(),
             rows: VecDeque::new(),
             total_log_bytes: 0,
@@ -358,6 +361,7 @@ impl Session {
             show_tx: self.show_tx,
             auto_scroll: self.auto_scroll,
             protocol: self.protocol,
+            protocol_panel_open: self.protocol_panel_open,
             send_hex: self.send_hex,
             line_ending: self.line_ending,
             auto_interval_ms: self.auto_interval_ms,
@@ -404,6 +408,7 @@ impl Session {
         self.show_tx = state.show_tx;
         self.auto_scroll = state.auto_scroll;
         self.protocol = state.protocol;
+        self.protocol_panel_open = state.protocol_panel_open;
         self.send_hex = state.send_hex;
         self.line_ending = state.line_ending;
         self.auto_interval_ms = state.auto_interval_ms;

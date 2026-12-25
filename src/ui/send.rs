@@ -17,7 +17,6 @@ pub(crate) fn custom_ui(ui: &mut Ui<'_>, session: &mut Session) {
         .items_center()
         .flex_wrap()
         .children(|ui| {
-            ui.text(tr("自定义解析", "Custom Parser")).text_sm().muted();
             ui.text(tr("拆帧方式", "Framing")).text_sm().muted();
             let mode_opts = [
                 (FrameMode::Separator, tr("分隔符", "Delimiter")),

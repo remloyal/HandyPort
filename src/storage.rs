@@ -57,6 +57,8 @@ pub struct SessionState {
     pub show_tx: bool,
     pub auto_scroll: bool,
     pub protocol: Protocol,
+    #[serde(default = "default_protocol_panel_open")]
+    pub protocol_panel_open: bool,
     pub send_hex: bool,
     pub line_ending: LineEnding,
     pub auto_interval_ms: u32,
@@ -102,6 +104,10 @@ pub struct SessionState {
 
 fn default_modbus_slave_addr() -> u8 {
     1
+}
+
+fn default_protocol_panel_open() -> bool {
+    true
 }
 
 fn default_modbus_table_ms() -> u32 {

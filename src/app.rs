@@ -864,19 +864,79 @@ impl App {
             (VizMode::Spectrum, tr("频谱图", "Spectrum")),
             (VizMode::Image, tr("图像调试", "Image Debug")),
         ];
-        if ui
-            .tabs(&mut session.viz, &viz_tabs)
-            .line()
-            .changed()
-            && session.viz != previous_viz
-        {
-            match session.viz {
-                VizMode::Curve | VizMode::Values | VizMode::Spectrum => {
-                    session.apply_wave_rule();
+        let previous_protocol = session.protocol;
+        ui.row().w_fill().gap(8.0).items_center().children(|ui| {
+            if ui
+                .tabs(&mut session.viz, &viz_tabs)
+                .line()
+                .changed()
+                && session.viz != previous_viz
+            {
+                match session.viz {
+                    VizMode::Curve | VizMode::Values | VizMode::Spectrum => {
+                        session.apply_wave_rule();
+                    }
+                    VizMode::Image => session.clear_image(),
+                    VizMode::Off => {}
                 }
-                VizMode::Image => session.clear_image(),
-                VizMode::Off => {}
             }
+            ui.spacer();
+            ui.text(tr("协议", "Protocol")).text_sm().muted();
+            let protocol_opts = [
+                (Protocol::Raw, tr("原始数据", "Raw")),
+                (Protocol::ModbusRtu, "Modbus RTU"),
+                (Protocol::Custom, tr("自定义解析", "Custom Parse")),
+            ];
+            if ui
+                .select(&mut session.protocol, &protocol_opts)
+                .w(140)
+                .tooltip(tr("接收数据解析协议", "Protocol for parsing received data"))
+                .changed()
+                && session.protocol != previous_protocol
+            {
+                session.reset_protocol();
+                if session.numeric_viz() {
+                    session.rebuild_wave_from_log();
+                }
+            }
+        });
+        if session.protocol != Protocol::Raw {
+            ui.column()
+                .w_fill()
+                .bg_surface()
+                .bordered()
+                .rounded_md()
+                .p(6.0)
+                .gap(6.0)
+                .children(|ui| {
+                    ui.row().w_fill().gap(8.0).items_center().children(|ui| {
+                        let title = match session.protocol {
+                            Protocol::ModbusRtu => tr("Modbus RTU 工具", "Modbus RTU Tools"),
+                            Protocol::Custom => tr("自定义解析设置", "Custom Parser Settings"),
+                            Protocol::Raw => "",
+                        };
+                        ui.text(title).text_sm().muted();
+                        ui.spacer();
+                        if ui
+                            .button(if session.protocol_panel_open {
+                                tr("收起", "Collapse")
+                            } else {
+                                tr("展开", "Expand")
+                            })
+                            .small()
+                            .clicked()
+                        {
+                            session.protocol_panel_open = !session.protocol_panel_open;
+                        }
+                    });
+                    if session.protocol_panel_open {
+                        match session.protocol {
+                            Protocol::ModbusRtu => modbus_ui(ui, session),
+                            Protocol::Custom => custom_ui(ui, session),
+                            Protocol::Raw => {}
+                        }
+                    }
+                });
         }
         match session.viz {
             VizMode::Off => log_ui(ui, session, pending_import),
@@ -896,9 +956,6 @@ impl App {
             share,
             upload_url,
         );
-        if session.protocol == Protocol::Custom {
-            custom_ui(ui, session);
-        }
         if *send_collapsed {
             ui.row().w_fill().gap(8.0).items_center().children(|ui| {
                 ui.text(tr("发送栏已收起（Ctrl+T 展开）", "Send panel collapsed (Ctrl+T to expand)"))
@@ -915,9 +972,6 @@ impl App {
             });
         } else {
             send_ui(ui, session, history, commands, pending_send_file);
-            if session.protocol == Protocol::ModbusRtu {
-                modbus_ui(ui, session);
-            }
         }
     }
 

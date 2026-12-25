@@ -1,7 +1,7 @@
 use cpui::{FileDialog, Ui};
 
 use crate::i18n::tr;
-use crate::session::{DisplayMode, EncodingKind, EntryKind, HighlightColor, Protocol, Session};
+use crate::session::{DisplayMode, EncodingKind, EntryKind, HighlightColor, Session};
 use crate::share::LogShare;
 use crate::ui::selection_background;
 
@@ -16,7 +16,6 @@ pub(crate) fn receive_toolbar_ui(
 ) {
     let mut display_dirty = false;
     let mut encoding_changed = false;
-    let previous_protocol = session.protocol;
     ui.row()
         .w_fill()
         .gap(6.0)
@@ -156,24 +155,6 @@ pub(crate) fn receive_toolbar_ui(
                 .clicked()
             {
                 upload_log(ui, session, share, upload_url);
-            }
-            ui.vertical_separator();
-            let protocol_opts = [
-                (Protocol::Raw, tr("原始数据", "Raw")),
-                (Protocol::ModbusRtu, "Modbus RTU"),
-                (Protocol::Custom, tr("自定义解析", "Custom Parse")),
-            ];
-            if ui
-                .select(&mut session.protocol, &protocol_opts)
-                .w(140)
-                .tooltip(tr("接收数据解析协议", "Protocol for parsing received data"))
-                .changed()
-                && session.protocol != previous_protocol
-            {
-                session.reset_protocol();
-                if session.numeric_viz() {
-                    session.rebuild_wave_from_log();
-                }
             }
         });
     if encoding_changed {
