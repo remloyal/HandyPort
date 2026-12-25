@@ -280,9 +280,8 @@ fn highlight_color(theme: &cpui::Theme, color: HighlightColor) -> cpui::Color {
 
 const ROW_H: f32 = 20.0;
 const TOP_PAD: f32 = 4.0;
-const LEFT_PAD: f32 = 6.0;
-const LINE_NO_W: f32 = 44.0;
-const GAP: f32 = 8.0;
+const LEFT_PAD: f32 = 4.0;
+const GAP: f32 = 6.0;
 const SCROLL_W: f32 = 8.0;
 
 fn clamp_char_boundary(text: &str, byte: usize) -> usize {
@@ -511,7 +510,10 @@ pub(crate) fn log_ui(ui: &mut Ui<'_>, session: &mut Session, pending_import: &mu
                     return;
                 }
                 let font = Font::mono(12.0);
-                let text_x = LEFT_PAD + LINE_NO_W + GAP;
+                // 行号宽度按当前最大行号动态计算，避免少量日志时左侧留白过多
+                let digits = rows.len().to_string().len().max(1);
+                let line_no_w = p.measure(font, &"0".repeat(digits)) + 2.0;
+                let text_x = LEFT_PAD + line_no_w + GAP;
                 let total_h = rows.len() as f32 * ROW_H + TOP_PAD * 2.0;
                 let max_scroll = (total_h - h).max(0.0);
                 if auto_scroll {
@@ -696,7 +698,7 @@ pub(crate) fn log_ui(ui: &mut Ui<'_>, session: &mut Session, pending_import: &mu
                     };
                     p.text(
                         font,
-                        (LEFT_PAD + (LINE_NO_W - number_w).max(0.0), y + 3.0),
+                        (LEFT_PAD + (line_no_w - number_w).max(0.0), y + 3.0),
                         number,
                         number_color,
                     );
