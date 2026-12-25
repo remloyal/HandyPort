@@ -552,7 +552,7 @@ impl App {
         let theme = ui.theme();
         let selected_bg = selection_background(&theme);
         ui.column()
-            .w(200.0)
+            .w(220.0)
             .h_fill()
             .bg_surface()
             .bordered()
@@ -572,6 +572,8 @@ impl App {
                 ui.separator();
                 let mut switch_to: Option<usize> = None;
                 let mut close_id: Option<usize> = None;
+                let mut rename_id: Option<usize> = None;
+                let mut duplicate_id: Option<usize> = None;
                 ui.scroll().w_fill().h_fill().gap(4.0).children(|ui| {
                     for session in &self.sessions {
                         let id = session.id;
@@ -600,6 +602,28 @@ impl App {
                                     .text_color(title_color)
                                     .w_fill()
                                     .truncate();
+                                if active {
+                                    let more = ui
+                                        .button("⋯")
+                                        .small()
+                                        .ghost()
+                                        .tooltip(tr("重命名 / 复制会话", "Rename / duplicate session"))
+                                        .response();
+                                    let _ = ui.popover(&more).children(|ui| {
+                                        if ui
+                                            .menu_item(tr("重命名会话", "Rename Session"))
+                                            .clicked()
+                                        {
+                                            rename_id = Some(id);
+                                        }
+                                        if ui
+                                            .menu_item(tr("复制当前会话", "Duplicate Session"))
+                                            .clicked()
+                                        {
+                                            duplicate_id = Some(id);
+                                        }
+                                    });
+                                }
                                 if ui
                                     .button("×")
                                     .small()
@@ -620,6 +644,16 @@ impl App {
                 }
                 if let Some(id) = close_id {
                     self.close_session(id);
+                }
+                if let Some(id) = rename_id {
+                    if let Some(session) = self.sessions.iter().find(|s| s.id == id) {
+                        self.rename_target = Some(id);
+                        self.rename_text = session.title.clone();
+                    }
+                    ui.open_dialog("rename_session");
+                }
+                if let Some(id) = duplicate_id {
+                    self.duplicate_requested = Some(id);
                 }
                 ui.separator();
                 ui.row().w_fill().gap(6.0).children(|ui| {
@@ -1070,51 +1104,8 @@ impl App {
         let pending_export_image_png = &mut self.pending_export_image_png;
         let pending_export_image_original = &mut self.pending_export_image_original;
         let pending_import = &mut self.pending_import;
-        let rename_target = &mut self.rename_target;
-        let rename_text = &mut self.rename_text;
-        let duplicate_requested = &mut self.duplicate_requested;
         let session = &mut self.sessions[idx];
-        let theme = ui.theme();
 
-        ui.row().w_fill().gap(8.0).items_center().children(|ui| {
-            ui.text(&session.title).font_semibold().text_size(16.0);
-            let more = ui
-                .button("⋯")
-                .small()
-                .ghost()
-                .tooltip(tr("更多操作", "More actions"))
-                .response();
-            let _ = ui.popover(&more).children(|ui| {
-                if ui.menu_item(tr("重命名会话", "Rename Session")).clicked() {
-                    *rename_target = Some(session.id);
-                    *rename_text = session.title.clone();
-                    ui.open_dialog("rename_session");
-                }
-                if ui
-                    .menu_item(tr("复制当前会话", "Duplicate Current Session"))
-                    .clicked()
-                {
-                    *duplicate_requested = Some(session.id);
-                }
-            });
-            ui.spacer();
-            let (status_text, status_color) = match &session.status {
-                Status::Closed => (tr("未连接", "Disconnected").to_string(), theme.danger),
-                Status::Open(_) => (tr("已连接", "Connected").to_string(), theme.success),
-                Status::Error(message) => (
-                    format!("{}: {message}", tr("错误", "Error")),
-                    theme.danger,
-                ),
-            };
-            ui.text(status_text)
-                .text_sm()
-                .text_color(status_color)
-                .truncate();
-            ui.text(format!("RX {}  TX {}", session.rx_bytes, session.tx_bytes))
-                .mono()
-                .text_sm()
-                .muted();
-        });
         connection_ui(ui, session, ports, hid, wake);
         // 日志 / 可视化视图切换标签（图表独占主内容区，显示面积更大）
         let previous_viz = session.viz;

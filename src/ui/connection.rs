@@ -51,6 +51,7 @@ pub(crate) fn connection_ui(
 ) {
     let open = session.is_open();
     let previous_kind = session.kind;
+    let theme = ui.theme();
     ui.row()
         .w_fill()
         .gap(8.0)
@@ -99,6 +100,23 @@ pub(crate) fn connection_ui(
                 Kind::Hid => hid_advanced_controls(ui, session, hid, open),
                 Kind::Net => {}
             }
+            ui.spacer();
+            let (status_text, status_color) = match &session.status {
+                Status::Closed => (tr("未连接", "Disconnected").to_string(), theme.danger),
+                Status::Open(_) => (tr("已连接", "Connected").to_string(), theme.success),
+                Status::Error(message) => (
+                    format!("{}: {message}", tr("错误", "Error")),
+                    theme.danger,
+                ),
+            };
+            ui.text(status_text)
+                .text_sm()
+                .text_color(status_color)
+                .truncate();
+            ui.text(format!("RX {}  TX {}", session.rx_bytes, session.tx_bytes))
+                .mono()
+                .text_sm()
+                .muted();
         });
 }
 
