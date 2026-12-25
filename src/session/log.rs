@@ -189,6 +189,50 @@ impl Session {
         Ok(self.rows.len())
     }
 
+    /// 按时间段导出当前日志纯文本（起止时间均可为空，含全部条目类型）。
+    pub fn export_log_range_text(&self, start_ms: Option<i64>, end_ms: Option<i64>) -> String {
+        let mut out = String::new();
+        for entry in &self.entries {
+            if start_ms.is_some_and(|start| entry.time_ms < start)
+                || end_ms.is_some_and(|end| entry.time_ms > end)
+            {
+                continue;
+            }
+            out.push_str(&self.format_entry(entry));
+            out.push_str("\r\n");
+        }
+        out
+    }
+
+    /// 按时间段导出当前日志 CSV（带 UTF-8 BOM）。
+    pub fn export_log_range_csv(&self, start_ms: Option<i64>, end_ms: Option<i64>) -> String {
+        let mut out = String::new();
+        out.push('\u{feff}');
+        out.push_str("序号,类型,内容\r\n");
+        let mut index = 0usize;
+        for entry in &self.entries {
+            if start_ms.is_some_and(|start| entry.time_ms < start)
+                || end_ms.is_some_and(|end| entry.time_ms > end)
+            {
+                continue;
+            }
+            index += 1;
+            let kind = match entry.kind {
+                EntryKind::Rx => "RX",
+                EntryKind::Tx => "TX",
+                EntryKind::Note => "提示",
+                EntryKind::Error => "错误",
+            };
+            out.push_str(&format!(
+                "{},{},{}\r\n",
+                index,
+                kind,
+                csv_escape(&self.format_entry(entry))
+            ));
+        }
+        out
+    }
+
     /// 当前显示日志的纯文本（保存与一键上传共用）。
     pub fn export_log_text(&self) -> String {
         let mut out = String::with_capacity(self.rows.iter().map(|r| r.text.len() + 2).sum());

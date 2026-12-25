@@ -28,6 +28,7 @@ use crate::ui::script::script_dialog_ui;
 use crate::ui::send_templates::send_templates_dialog_ui;
 use crate::ui::settings::settings_ui;
 use crate::ui::log::{log_ui, receive_toolbar_ui, upload_log};
+use crate::ui::log_history::log_history_dialog_ui;
 use crate::ui::palette::{PaletteAction, command_palette_ui};
 use crate::ui::selection_background;
 use crate::ui::send::{custom_ui, modbus_ui, send_ui};
@@ -66,6 +67,11 @@ pub struct App {
     pending_save: Option<usize>,
     pending_export_html: Option<usize>,
     pending_export_log_csv: Option<usize>,
+    pending_export_range_text: Option<(usize, Option<i64>, Option<i64>)>,
+    pending_export_range_csv: Option<(usize, Option<i64>, Option<i64>)>,
+    range_start: String,
+    range_end: String,
+    log_history_refresh: bool,
     pending_send_file: Option<usize>,
     pending_export_csv: Option<usize>,
     pending_export_curve_svg: Option<usize>,
@@ -295,6 +301,11 @@ impl Default for App {
             pending_save: None,
             pending_export_html: None,
             pending_export_log_csv: None,
+            pending_export_range_text: None,
+            pending_export_range_csv: None,
+            range_start: String::new(),
+            range_end: String::new(),
+            log_history_refresh: false,
             pending_send_file: None,
             pending_export_csv: None,
             pending_export_curve_svg: None,
@@ -1362,6 +1373,78 @@ impl cpui::App for App {
             }
         }
 
+        // 按时间段导出文本日志对话框返回
+        let range_text_path = ui
+            .file_dialog_result("export_range_text")
+            .and_then(|paths| paths.first().cloned());
+        if let Some(path) = range_text_path {
+            if let Some((id, start, end)) = self.pending_export_range_text.take() {
+                if let Some(session) = self.sessions.iter_mut().find(|s| s.id == id) {
+                    let text = session.export_log_range_text(start, end);
+                    match std::fs::write(&path, text.as_bytes()) {
+                        Ok(()) => {
+                            session.push_note(
+                                format!(
+                                    "{} {}",
+                                    tr("已导出时间段日志:", "Time-range log exported:"),
+                                    path.display()
+                                ),
+                                EntryKind::Note,
+                            );
+                            session.toast = Some(
+                                tr("时间段日志已导出", "Time-range log exported").to_string(),
+                            );
+                        }
+                        Err(e) => {
+                            let message = format!(
+                                "{}: {e}",
+                                tr("导出时间段日志失败", "Failed to export time-range log")
+                            );
+                            session.last_error = Some(message.clone());
+                            session.toast = Some(message.clone());
+                            session.push_note(message, EntryKind::Error);
+                        }
+                    }
+                }
+            }
+        }
+
+        // 按时间段导出 CSV 日志对话框返回
+        let range_csv_path = ui
+            .file_dialog_result("export_range_csv")
+            .and_then(|paths| paths.first().cloned());
+        if let Some(path) = range_csv_path {
+            if let Some((id, start, end)) = self.pending_export_range_csv.take() {
+                if let Some(session) = self.sessions.iter_mut().find(|s| s.id == id) {
+                    let csv = session.export_log_range_csv(start, end);
+                    match std::fs::write(&path, csv.as_bytes()) {
+                        Ok(()) => {
+                            session.push_note(
+                                format!(
+                                    "{} {}",
+                                    tr("已导出时间段 CSV:", "Time-range CSV exported:"),
+                                    path.display()
+                                ),
+                                EntryKind::Note,
+                            );
+                            session.toast = Some(
+                                tr("时间段日志 CSV 已导出", "Time-range log CSV exported").to_string(),
+                            );
+                        }
+                        Err(e) => {
+                            let message = format!(
+                                "{}: {e}",
+                                tr("导出时间段 CSV 失败", "Failed to export time-range CSV")
+                            );
+                            session.last_error = Some(message.clone());
+                            session.toast = Some(message.clone());
+                            session.push_note(message, EntryKind::Error);
+                        }
+                    }
+                }
+            }
+        }
+
         // 发送文件对话框返回
         let send_file_path = ui
             .file_dialog_result("send_file")
@@ -1811,6 +1894,15 @@ impl cpui::App for App {
             modbus_table_dialog_ui(ui, session);
             script_dialog_ui(ui, session);
             highlight_dialog_ui(ui, session);
+            log_history_dialog_ui(
+                ui,
+                session,
+                &mut self.pending_export_range_text,
+                &mut self.pending_export_range_csv,
+                &mut self.range_start,
+                &mut self.range_end,
+                &mut self.log_history_refresh,
+            );
             history_dialog_ui(
                 ui,
                 &mut self.send_history,

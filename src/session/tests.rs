@@ -650,6 +650,41 @@
     }
 
     #[test]
+    fn exports_log_range_text_and_csv() {
+        let mut session = Session::new(1, "测试".to_string());
+        session.show_time = false;
+        session.push_entry(EntryKind::Rx, b"one".to_vec(), None);
+        session.push_entry(EntryKind::Tx, b"two".to_vec(), None);
+        session.push_note("三", EntryKind::Note);
+        for (entry, time_ms) in session.entries.iter_mut().zip([1_000i64, 2_000, 3_000]) {
+            entry.time_ms = time_ms;
+        }
+        assert_eq!(
+            session.export_log_range_text(None, None),
+            "RX  one\r\nTX  two\r\n提示  三\r\n"
+        );
+        assert_eq!(
+            session.export_log_range_text(Some(2_000), Some(2_000)),
+            "TX  two\r\n"
+        );
+        assert_eq!(
+            session.export_log_range_text(Some(2_000), None),
+            "TX  two\r\n提示  三\r\n"
+        );
+        assert_eq!(session.export_log_range_text(None, Some(1_000)), "RX  one\r\n");
+        assert_eq!(session.export_log_range_text(Some(5_000), None), "");
+
+        let csv = session.export_log_range_csv(Some(2_000), Some(3_000));
+        let lines: Vec<&str> = csv.trim_end_matches("\r\n").split("\r\n").collect();
+        assert_eq!(lines[0], "\u{feff}序号,类型,内容");
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[1], "1,TX,TX  two");
+        assert_eq!(lines[2], "2,提示,提示  三");
+        let empty = session.export_log_range_csv(Some(5_000), None);
+        assert_eq!(empty, "\u{feff}序号,类型,内容\r\n");
+    }
+
+    #[test]
     fn exports_spectrum_csv_header_and_bins() {
         let mut session = Session::new(1, "测试".to_string());
         session.sample_rate_hz = 800;

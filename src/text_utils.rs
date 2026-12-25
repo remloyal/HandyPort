@@ -1,6 +1,6 @@
 //! 文本/时间/HEX 等工具函数。
 
-use chrono::{Local, TimeZone, Utc};
+use chrono::{Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc};
 use encoding_rs::GBK;
 use regex::Regex;
 
@@ -24,6 +24,32 @@ pub fn is_valid_time_format(format: &str) -> bool {
     !trimmed.is_empty()
         && !chrono::format::StrftimeItems::new(trimmed)
             .any(|item| matches!(item, chrono::format::Item::Error))
+}
+
+/// 解析日志时间段输入：完整日期时间、日期（当天 0 点）或时间（今天）；空串表示不限。
+pub(crate) fn parse_log_time(text: &str) -> Result<Option<i64>, String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Ok(None);
+    }
+    let naive = NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M:%S")
+        .or_else(|_| NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M"))
+        .or_else(|_| {
+            NaiveDate::parse_from_str(text, "%Y-%m-%d")
+                .map(|date| date.and_hms_opt(0, 0, 0).unwrap())
+        })
+        .or_else(|_| {
+            let today = Local::now().date_naive();
+            NaiveTime::parse_from_str(text, "%H:%M:%S")
+                .or_else(|_| NaiveTime::parse_from_str(text, "%H:%M"))
+                .map(|time| NaiveDateTime::new(today, time))
+        })
+        .map_err(|_| "时间格式无效，请使用 YYYY-MM-DD HH:MM:SS".to_string())?;
+    Local
+        .from_local_datetime(&naive)
+        .earliest()
+        .map(|dt| Some(dt.timestamp_millis()))
+        .ok_or_else(|| "时间格式无效，请使用 YYYY-MM-DD HH:MM:SS".to_string())
 }
 
 pub fn format_timestamp(timestamp_ms: i64, format: &str) -> String {
@@ -491,6 +517,42 @@ pub(crate) fn html_escape(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parse_log_time_handles_formats_and_rejects_invalid() {
+        let ms = |y, mo, d, h, mi, s| {
+            Local
+                .with_ymd_and_hms(y, mo, d, h, mi, s)
+                .earliest()
+                .unwrap()
+                .timestamp_millis()
+        };
+        assert_eq!(parse_log_time("").unwrap(), None);
+        assert_eq!(parse_log_time("   ").unwrap(), None);
+        assert_eq!(
+            parse_log_time("2026-12-25 08:09:10").unwrap(),
+            Some(ms(2026, 12, 25, 8, 9, 10))
+        );
+        assert_eq!(
+            parse_log_time("2026-12-25 08:09").unwrap(),
+            Some(ms(2026, 12, 25, 8, 9, 0))
+        );
+        assert_eq!(
+            parse_log_time("2026-12-25").unwrap(),
+            Some(ms(2026, 12, 25, 0, 0, 0))
+        );
+        let time_ms = parse_log_time("08:09:10").unwrap().unwrap();
+        let time_dt = Local.timestamp_millis_opt(time_ms).earliest().unwrap();
+        assert_eq!(time_dt.format("%H:%M:%S").to_string(), "08:09:10");
+        assert_eq!(time_dt.date_naive(), Local::now().date_naive());
+        let minute_ms = parse_log_time("08:09").unwrap().unwrap();
+        assert_eq!(
+            Local.timestamp_millis_opt(minute_ms).earliest().unwrap().format("%H:%M:%S").to_string(),
+            "08:09:00"
+        );
+        assert!(parse_log_time("not a time").is_err());
+        assert!(parse_log_time("2026-13-40 25:99:99").is_err());
+    }
 
     #[test]
     fn expand_send_template_replaces_known_variables() {

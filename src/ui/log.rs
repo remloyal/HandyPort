@@ -413,6 +413,17 @@ pub(crate) fn log_ui(ui: &mut Ui<'_>, session: &mut Session, pending_import: &mu
                 }
             }
             if ui
+                .button(tr("历史", "History"))
+                .small()
+                .tooltip(tr(
+                    "查看自动保存的日志并按时间段导出",
+                    "Browse auto-saved logs and export by time range",
+                ))
+                .clicked()
+            {
+                ui.open_dialog("log_history");
+            }
+            if ui
                 .button(tr("导入", "Import"))
                 .small()
                 .tooltip(tr(

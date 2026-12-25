@@ -6,6 +6,7 @@ pub mod connection;
 pub mod highlight;
 pub mod history;
 pub mod log;
+pub mod log_history;
 pub mod modbus_slave;
 pub mod modbus_table;
 pub mod palette;
