@@ -100,62 +100,44 @@ pub(crate) fn receive_toolbar_ui(
                     ));
                 }
             }
-            if ui
-                .button(tr("保存", "Save"))
+            let export = ui
+                .button(tr("导出", "Export"))
                 .small()
-                .tooltip(tr("保存当前日志到文件", "Save current log to a file"))
-                .clicked()
-            {
-                *pending_save = Some(session.id);
-                ui.show_file_dialog(
-                    "save_log",
-                    FileDialog::save_file()
-                        .filter(tr("文本日志", "Text logs"), &["txt", "log"])
-                        .file_name("serial_log.txt"),
-                );
-            }
-            if ui
-                .button("HTML")
-                .small()
-                .tooltip(tr(
-                    "导出带样式的独立 HTML 日志",
-                    "Export a standalone styled HTML log",
-                ))
-                .clicked()
-            {
-                *pending_html = Some(session.id);
-                ui.show_file_dialog(
-                    "export_html",
-                    FileDialog::save_file()
-                        .filter(tr("HTML 网页", "HTML pages"), &["html", "htm"])
-                        .file_name("serial_log.html"),
-                );
-            }
-            if ui
-                .button("CSV")
-                .small()
-                .tooltip(tr("导出当前日志为 CSV 文件", "Export current log as a CSV file"))
-                .clicked()
-            {
-                *pending_log_csv = Some(session.id);
-                ui.show_file_dialog(
-                    "export_log_csv",
-                    FileDialog::save_file()
-                        .filter(tr("CSV 文件", "CSV files"), &["csv"])
-                        .file_name("serial_log.csv"),
-                );
-            }
-            if ui
-                .button(tr("上传", "Upload"))
-                .small()
-                .tooltip(tr(
-                    "上传当前日志：配置了上传接口则 POST 到该接口，否则生成局域网链接（在“设置”中配置接口）",
-                    "Upload current log: POST to the configured endpoint, or generate a LAN link (configure in Settings)",
-                ))
-                .clicked()
-            {
-                upload_log(ui, session, share, upload_url);
-            }
+                .tooltip(tr("导出日志 / 上传", "Export log / Upload"))
+                .response();
+            let _ = ui.popover(&export).children(|ui| {
+                if ui.menu_item(tr("保存文本日志", "Save Text Log")).clicked() {
+                    *pending_save = Some(session.id);
+                    ui.show_file_dialog(
+                        "save_log",
+                        FileDialog::save_file()
+                            .filter(tr("文本日志", "Text logs"), &["txt", "log"])
+                            .file_name("serial_log.txt"),
+                    );
+                }
+                if ui.menu_item(tr("导出 HTML", "Export HTML")).clicked() {
+                    *pending_html = Some(session.id);
+                    ui.show_file_dialog(
+                        "export_html",
+                        FileDialog::save_file()
+                            .filter(tr("HTML 网页", "HTML pages"), &["html", "htm"])
+                            .file_name("serial_log.html"),
+                    );
+                }
+                if ui.menu_item(tr("导出 CSV", "Export CSV")).clicked() {
+                    *pending_log_csv = Some(session.id);
+                    ui.show_file_dialog(
+                        "export_log_csv",
+                        FileDialog::save_file()
+                            .filter(tr("CSV 文件", "CSV files"), &["csv"])
+                            .file_name("serial_log.csv"),
+                    );
+                }
+                ui.menu_separator();
+                if ui.menu_item(tr("上传", "Upload")).clicked() {
+                    upload_log(ui, session, share, upload_url);
+                }
+            });
         });
     if encoding_changed {
         session.clear_custom_buffer();

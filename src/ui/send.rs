@@ -1,4 +1,4 @@
-use cpui::{FileDialog, Ui};
+use cpui::{FileDialog, Key, Shortcut, Ui};
 
 use crate::i18n::tr;
 use crate::session::{
@@ -318,77 +318,81 @@ pub(crate) fn send_ui(
                         ui.open_dialog("commands");
                     }
                     ui.vertical_separator();
-                    ui.text(tr("工具", "Tools")).text_sm().muted();
-                    if ui
-                        .button(tr("HEX↔文本", "HEX↔Text"))
+                    let tools = ui
+                        .button(tr("工具", "Tools"))
                         .small()
-                        .tooltip(tr("Alt+E：十六进制与文本互转", "Alt+E: convert between HEX and text"))
-                        .clicked()
-                    {
-                        session.toggle_hex_text();
-                    }
-                    if ui
-                        .button(tr("时间戳", "Timestamp"))
-                        .small()
-                        .tooltip(tr("Alt+D：Unix 时间戳↔本地时间", "Alt+D: Unix timestamp↔local time"))
-                        .clicked()
-                    {
-                        session.toggle_timestamp();
-                    }
-                    if ui
-                        .button("JSON")
-                        .small()
-                        .tooltip(tr("F2：格式化发送框中的 JSON", "F2: format JSON in the send box"))
-                        .clicked()
-                    {
-                        session.format_json();
-                    }
-                    if ui
-                        .button(tr("合并行", "Merge Lines"))
-                        .small()
-                        .tooltip(tr("F3：把发送框内容合并为一行", "F3: merge send box content into one line"))
-                        .clicked()
-                    {
-                        session.merge_lines();
-                    }
-                    ui.vertical_separator();
-                    if ui
-                        .button("CRC16")
-                        .small()
-                        .tooltip(tr(
-                            "在 HEX 发送内容后追加 CRC16-Modbus（低字节在前）",
-                            "Append CRC16-Modbus to HEX send data (low byte first)",
-                        ))
-                        .clicked()
-                    {
-                        session.append_checksum(ChecksumKind::Crc16);
-                    }
-                    if ui
-                        .button("CRC32")
-                        .small()
-                        .tooltip(tr("追加 CRC32 (IEEE，小端)", "Append CRC32 (IEEE, little-endian)"))
-                        .clicked()
-                    {
-                        session.append_checksum(ChecksumKind::Crc32);
-                    }
-                    if ui
-                        .button(tr("累加和", "Sum8"))
-                        .small()
-                        .tooltip(tr("追加 8 位累加和", "Append 8-bit sum"))
-                        .clicked()
-                    {
-                        session.append_checksum(ChecksumKind::Sum8);
-                    }
-                    ui.vertical_separator();
-                    if ui
-                        .button(tr("发送文件", "Send File"))
-                        .small()
-                        .tooltip(tr("选择本地文件，按当前连接分块发送", "Pick a local file and send it in chunks over the current connection"))
-                        .clicked()
-                    {
-                        *pending_send_file = Some(session.id);
-                        ui.show_file_dialog("send_file", FileDialog::open_file());
-                    }
+                        .tooltip(tr("文本与校验工具", "Text and checksum tools"))
+                        .response();
+                    let _ = ui.popover(&tools).children(|ui| {
+                        if ui
+                            .menu_item(tr("HEX↔文本", "HEX↔Text"))
+                            .shortcut(Shortcut::new('e').alt())
+                            .clicked()
+                        {
+                            session.toggle_hex_text();
+                        }
+                        if ui
+                            .menu_item(tr("时间戳", "Timestamp"))
+                            .shortcut(Shortcut::new('d').alt())
+                            .clicked()
+                        {
+                            session.toggle_timestamp();
+                        }
+                        if ui
+                            .menu_item("JSON")
+                            .shortcut(Shortcut::new(Key::F2))
+                            .clicked()
+                        {
+                            session.format_json();
+                        }
+                        if ui
+                            .menu_item(tr("合并行", "Merge Lines"))
+                            .shortcut(Shortcut::new(Key::F3))
+                            .clicked()
+                        {
+                            session.merge_lines();
+                        }
+                        ui.menu_separator();
+                        if ui
+                            .menu_item("CRC16")
+                            .description(tr(
+                                "在 HEX 发送内容后追加 CRC16-Modbus（低字节在前）",
+                                "Append CRC16-Modbus to HEX send data (low byte first)",
+                            ))
+                            .clicked()
+                        {
+                            session.append_checksum(ChecksumKind::Crc16);
+                        }
+                        if ui
+                            .menu_item("CRC32")
+                            .description(tr(
+                                "追加 CRC32 (IEEE，小端)",
+                                "Append CRC32 (IEEE, little-endian)",
+                            ))
+                            .clicked()
+                        {
+                            session.append_checksum(ChecksumKind::Crc32);
+                        }
+                        if ui
+                            .menu_item(tr("累加和", "Sum8"))
+                            .description(tr("追加 8 位累加和", "Append 8-bit sum"))
+                            .clicked()
+                        {
+                            session.append_checksum(ChecksumKind::Sum8);
+                        }
+                        ui.menu_separator();
+                        if ui
+                            .menu_item(tr("发送文件", "Send File"))
+                            .description(tr(
+                                "选择本地文件，按当前连接分块发送",
+                                "Pick a local file and send it in chunks over the current connection",
+                            ))
+                            .clicked()
+                        {
+                            *pending_send_file = Some(session.id);
+                            ui.show_file_dialog("send_file", FileDialog::open_file());
+                        }
+                    });
                     if ui
                         .button(tr("自动应答", "Auto Reply"))
                         .small()

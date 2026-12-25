@@ -866,15 +866,6 @@ impl App {
                     }
                 });
         }
-        match session.viz {
-            VizMode::Off => log_ui(ui, session, pending_import),
-            VizMode::Curve => curve_ui(ui, session, pending_export_csv, pending_export_curve_svg),
-            VizMode::Values => values_ui(ui, session),
-            VizMode::Spectrum => {
-                spectrum_ui(ui, session, pending_export_spectrum, pending_export_spectrum_svg)
-            }
-            VizMode::Image => image_ui(ui, session, pending_export_image),
-        }
         receive_toolbar_ui(
             ui,
             session,
@@ -884,6 +875,15 @@ impl App {
             share,
             upload_url,
         );
+        match session.viz {
+            VizMode::Off => log_ui(ui, session, pending_import),
+            VizMode::Curve => curve_ui(ui, session, pending_export_csv, pending_export_curve_svg),
+            VizMode::Values => values_ui(ui, session),
+            VizMode::Spectrum => {
+                spectrum_ui(ui, session, pending_export_spectrum, pending_export_spectrum_svg)
+            }
+            VizMode::Image => image_ui(ui, session, pending_export_image),
+        }
         if *send_collapsed {
             ui.row().w_fill().gap(8.0).items_center().children(|ui| {
                 ui.text(tr("发送栏已收起（Ctrl+T 展开）", "Send panel collapsed (Ctrl+T to expand)"))
