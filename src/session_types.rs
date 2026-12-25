@@ -308,6 +308,7 @@ impl HighlightColor {
         }
     }
 
+    #[allow(dead_code)]
     pub fn label(self) -> &'static str {
         match self {
             HighlightColor::Red => "红色",

@@ -1,6 +1,7 @@
 use cpui::Ui;
 
 use crate::app::HidPanel;
+use crate::i18n::tr;
 use crate::session::{EntryKind, Kind, Session, Status, format_hex_inline};
 use crate::transport::{
     FlowKind, ParityKind, PortEntry, StopBitsKind, WakeSlot, list_hid_devices, list_ports,
@@ -58,7 +59,7 @@ pub(crate) fn connection_ui(
             .flex_wrap()
             .children(|ui| {
                 let changed = ui.segmented(&mut session.kind).children(|group| {
-                    group.item(Kind::Com, "COM 串口");
+                    group.item(Kind::Com, tr("COM 串口", "COM Port"));
                     group.item(Kind::Hid, "USB HID");
                 });
                 if changed && open {
@@ -68,8 +69,11 @@ pub(crate) fn connection_ui(
                     Kind::Com => com_controls(ui, session, ports, open, wake),
                     Kind::Hid => hid_controls(ui, session, hid, open, wake),
                 }
-                ui.checkbox(&mut session.auto_reconnect, "自动重连")
-                    .tooltip("连接意外断开后每 2 秒自动尝试重新打开");
+                ui.checkbox(&mut session.auto_reconnect, tr("自动重连", "Auto Reconnect"))
+                    .tooltip(tr(
+                        "连接意外断开后每 2 秒自动尝试重新打开",
+                        "Automatically retry opening every 2s after an unexpected disconnect",
+                    ));
             });
         if session.kind == Kind::Hid {
             hid_extra_controls(ui, session);
@@ -86,9 +90,11 @@ pub(crate) fn com_controls(
 ) {
     let theme = ui.theme();
     let danger = theme.danger;
-    ui.text("串口").text_sm().muted();
+    ui.text(tr("串口", "Port")).text_sm().muted();
     if ports.is_empty() {
-        ui.text("未发现串口").text_sm().text_color(danger);
+        ui.text(tr("未发现串口", "No serial ports found"))
+            .text_sm()
+            .text_color(danger);
     } else {
         let options: Vec<(usize, String)> = ports
             .iter()
@@ -114,21 +120,21 @@ pub(crate) fn com_controls(
             }
         }
     }
-    if ui.button("刷新").small().clicked() {
+    if ui.button(tr("刷新", "Refresh")).small().clicked() {
         *ports = list_ports();
     }
 
     ui.number_input(&mut session.com.baud, 1..=4_000_000)
         .w(86)
         .disabled(open)
-        .tooltip("波特率");
+        .tooltip(tr("波特率", "Baud rate"));
     const PRESETS: [u32; 7] = [9600, 19200, 38400, 57600, 115200, 230400, 921600];
     let mut preset_idx: i32 = PRESETS
         .iter()
         .position(|b| *b == session.com.baud)
         .map(|i| i as i32 + 1)
         .unwrap_or(0);
-    let preset_opts: Vec<(i32, String)> = std::iter::once((0, "常用波特率".to_string()))
+    let preset_opts: Vec<(i32, String)> = std::iter::once((0, tr("常用波特率", "Common baud rates").to_string()))
         .chain(
             PRESETS
                 .iter()
@@ -150,30 +156,33 @@ pub(crate) fn com_controls(
     ui.select(&mut session.com.data_bits, &data_bits_opts)
         .disabled(open)
         .w(56)
-        .tooltip("数据位");
+        .tooltip(tr("数据位", "Data bits"));
     let parity_opts = [
-        (ParityKind::None, "无校验"),
-        (ParityKind::Odd, "奇校验"),
-        (ParityKind::Even, "偶校验"),
+        (ParityKind::None, tr("无校验", "None")),
+        (ParityKind::Odd, tr("奇校验", "Odd")),
+        (ParityKind::Even, tr("偶校验", "Even")),
     ];
     ui.select(&mut session.com.parity, &parity_opts)
         .disabled(open)
         .w(100)
-        .tooltip("校验位");
-    let stop_opts = [(StopBitsKind::One, "1 停止位"), (StopBitsKind::Two, "2 停止位")];
+        .tooltip(tr("校验位", "Parity"));
+    let stop_opts = [
+        (StopBitsKind::One, tr("1 停止位", "1 stop bit")),
+        (StopBitsKind::Two, tr("2 停止位", "2 stop bits")),
+    ];
     ui.select(&mut session.com.stop_bits, &stop_opts)
         .disabled(open)
         .w(110)
-        .tooltip("停止位");
+        .tooltip(tr("停止位", "Stop bits"));
     let flow_opts = [
-        (FlowKind::None, "无流控"),
+        (FlowKind::None, tr("无流控", "None")),
         (FlowKind::RtsCts, "RTS/CTS"),
         (FlowKind::XonXoff, "XON/XOFF"),
     ];
     ui.select(&mut session.com.flow, &flow_opts)
         .disabled(open)
         .w(104)
-        .tooltip("流控");
+        .tooltip(tr("流控", "Flow control"));
 
     if ui.switch(&mut session.com.dtr, "DTR").changed() {
         let value = session.com.dtr;
@@ -190,8 +199,11 @@ pub(crate) fn com_controls(
 
     // 输入信号线状态：亮色表示有效，否则灰色
     if open {
-        const TIP: &str = "串口输入信号线状态（CTS/DSR/CD/RI）";
-        ui.text("信号").text_sm().muted().tooltip(TIP);
+        let tip = tr(
+            "串口输入信号线状态（CTS/DSR/CD/RI）",
+            "Serial input signal line states (CTS/DSR/CD/RI)",
+        );
+        ui.text(tr("信号", "Signals")).text_sm().muted().tooltip(tip);
         for (index, name) in ["CTS", "DSR", "CD", "RI"].into_iter().enumerate() {
             let active = session.signals & (1 << index) != 0;
             let color = if active {
@@ -199,12 +211,16 @@ pub(crate) fn com_controls(
             } else {
                 theme.muted_foreground
             };
-            ui.text(name).text_sm().text_color(color).tooltip(TIP);
+            ui.text(name).text_sm().text_color(color).tooltip(tip);
         }
     }
 
     let button = ui
-        .button(if open { "关闭" } else { "打开" })
+        .button(if open {
+            tr("关闭", "Close")
+        } else {
+            tr("打开", "Open")
+        })
         .when(open, |b| b.danger())
         .when(!open, |b| b.primary());
     if button.clicked() {
@@ -241,8 +257,14 @@ pub(crate) fn hid_controls(
         .mono()
         .clearable()
         .disabled(open);
-    ui.switch(&mut hid.show_all, "显示系统设备").disabled(open);
-    if ui.button("刷新").small().disabled(open).clicked() {
+    ui.switch(&mut hid.show_all, tr("显示系统设备", "Show system devices"))
+        .disabled(open);
+    if ui
+        .button(tr("刷新", "Refresh"))
+        .small()
+        .disabled(open)
+        .clicked()
+    {
         refresh_hid(hid);
     }
 
@@ -251,7 +273,9 @@ pub(crate) fn hid_controls(
     }
     let indices = filtered_hid_indices(hid);
     if indices.is_empty() {
-        ui.text("未发现匹配的 HID 设备").text_sm().muted();
+        ui.text(tr("未发现匹配的 HID 设备", "No matching HID devices found"))
+            .text_sm()
+            .muted();
     } else {
         let options: Vec<(usize, String)> = indices
             .iter()
@@ -278,7 +302,11 @@ pub(crate) fn hid_controls(
     }
 
     let button = ui
-        .button(if open { "关闭" } else { "打开" })
+        .button(if open {
+            tr("关闭", "Close")
+        } else {
+            tr("打开", "Open")
+        })
         .when(open, |b| b.danger())
         .when(!open, |b| b.primary());
     if button.clicked() {
@@ -293,7 +321,7 @@ pub(crate) fn hid_controls(
             match entry {
                 Some(entry) => session.open_hid(&entry, wake),
                 None => {
-                    let message = "请选择 HID 设备".to_string();
+                    let message = tr("请选择 HID 设备", "Please select a HID device").to_string();
                     session.last_error = Some(message.clone());
                     session.toast = Some(message.clone());
                     session.status = Status::Error(message.clone());
@@ -323,45 +351,60 @@ pub(crate) fn hid_extra_controls(ui: &mut Ui<'_>, session: &mut Session) {
                             }
                         }
                         ids.sort_unstable();
-                        ui.text("报告 ID").text_sm().muted();
+                        ui.text(tr("报告 ID", "Report ID")).text_sm().muted();
                         if ids.is_empty() {
-                            ui.text("无").text_sm().muted();
+                            ui.text(tr("无", "None")).text_sm().muted();
                         } else {
                             if !ids.contains(&session.hid.report_id) {
                                 session.hid.report_id = ids[0];
                             }
                             let options: Vec<(u8, String)> = ids
                                 .iter()
-                                .map(|&id| (id, format!("报告 ID {id}")))
+                                .map(|&id| (id, format!("{} {id}", tr("报告 ID", "Report ID"))))
                                 .collect();
                             ui.select(&mut session.hid.report_id, &options)
                                 .w(128)
                                 .disabled(open);
                         }
                     } else {
-                        ui.text("报告 ID：无编号（0）").text_sm().muted();
+                        ui.text(tr("报告 ID：无编号（0）", "Report ID: unnumbered (0)"))
+                            .text_sm()
+                            .muted();
                         session.hid.report_id = 0;
                     }
-                    ui.text(format!("报告布局: {}", info.summary()))
-                        .text_sm()
-                        .muted();
+                    ui.text(format!(
+                        "{}: {}",
+                        tr("报告布局", "Report layout"),
+                        info.summary()
+                    ))
+                    .text_sm()
+                    .muted();
                 }
                 None => {
-                    ui.text("报告 ID").text_sm().muted();
+                    ui.text(tr("报告 ID", "Report ID")).text_sm().muted();
                     ui.number_input(&mut session.hid.report_id, 0..=255)
                         .w(68)
                         .disabled(open)
-                        .tooltip("输出报告首字节（默认 1）；设备无编号报告时填 0");
-                    ui.text("输出长度").text_sm().muted();
+                        .tooltip(tr(
+                            "输出报告首字节（默认 1）；设备无编号报告时填 0",
+                            "First byte of output report (default 1); use 0 if the device has no report IDs",
+                        ));
+                    ui.text(tr("输出长度", "Output Length")).text_sm().muted();
                     ui.number_input(&mut session.hid.output_len_override, 0..=4096)
                         .w(68)
                         .disabled(open)
-                        .tooltip("描述符解析失败时手动指定输出报告总字节数（含报告 ID），0=交给系统");
+                        .tooltip(tr(
+                            "描述符解析失败时手动指定输出报告总字节数（含报告 ID），0=交给系统",
+                            "Total output report bytes (including report ID) when descriptor parsing fails; 0 = system default",
+                        ));
                 }
             }
             if ui
-                .switch(&mut session.hid.trim_padding, "裁剪尾部填充")
-                .tooltip("HID ASCII 显示：遇到 0x00 截断并去掉尾部 0xFF；HEX 保留原始长度")
+                .switch(&mut session.hid.trim_padding, tr("裁剪尾部填充", "Trim Trailing Padding"))
+                .tooltip(tr(
+                    "HID ASCII 显示：遇到 0x00 截断并去掉尾部 0xFF；HEX 保留原始长度",
+                    "HID ASCII display: stop at 0x00 and strip trailing 0xFF; HEX keeps raw length",
+                ))
                 .changed()
             {
                 display_dirty = true;
@@ -371,29 +414,36 @@ pub(crate) fn hid_extra_controls(ui: &mut Ui<'_>, session: &mut Session) {
             ui.text_input(&mut session.feature_write)
                 .w(150)
                 .mono()
-                .placeholder("写入 HEX")
+                .placeholder(tr("写入 HEX", "Write HEX"))
                 .disabled(!open);
             if ui
-                .button("读")
+                .button(tr("读", "Read"))
                 .small()
                 .disabled(!open)
-                .tooltip("读取当前报告 ID 的 Feature 报告")
+                .tooltip(tr(
+                    "读取当前报告 ID 的 Feature 报告",
+                    "Read the Feature report for the current report ID",
+                ))
                 .clicked()
             {
                 session.read_feature_report();
             }
             if ui
-                .button("写")
+                .button(tr("写", "Write"))
                 .small()
                 .disabled(!open)
-                .tooltip("把左侧 HEX 写入当前报告 ID 的 Feature 报告")
+                .tooltip(tr(
+                    "把左侧 HEX 写入当前报告 ID 的 Feature 报告",
+                    "Write the HEX on the left to the Feature report for the current report ID",
+                ))
                 .clicked()
             {
                 session.write_feature_report();
             }
             if let Some((report_id, data)) = &session.feature_last {
                 ui.text(format!(
-                    "上次读取 Feature({report_id}): {}",
+                    "{} Feature({report_id}): {}",
+                    tr("上次读取", "Last read"),
                     format_hex_inline(data)
                 ))
                 .text_sm()

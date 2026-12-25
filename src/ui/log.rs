@@ -1,5 +1,6 @@
 use cpui::{FileDialog, Ui};
 
+use crate::i18n::tr;
 use crate::session::{DisplayMode, EncodingKind, EntryKind, HighlightColor, Protocol, Session};
 use crate::share::LogShare;
 use crate::ui::selection_background;
@@ -34,105 +35,138 @@ pub(crate) fn receive_toolbar_ui(
                 .select(&mut session.encoding, &encoding_opts)
                 .w(92)
                 .disabled(session.display_mode != DisplayMode::Ascii)
-                .tooltip("ASCII 显示与文本发送编码")
+                .tooltip(tr(
+                    "ASCII 显示与文本发送编码",
+                    "Encoding for ASCII display and text sending",
+                ))
                 .changed()
             {
                 display_dirty = true;
                 encoding_changed = true;
             }
-            if ui.checkbox(&mut session.show_time, "时间戳").changed() {
-                display_dirty = true;
-            }
             if ui
-                .checkbox(&mut session.show_delta, "时间差")
-                .tooltip("显示与上一条日志的时间差（ΔT）")
+                .checkbox(&mut session.show_time, tr("时间戳", "Timestamp"))
                 .changed()
             {
                 display_dirty = true;
             }
-            if ui.checkbox(&mut session.show_tx, "显示发送").changed() {
+            if ui
+                .checkbox(&mut session.show_delta, tr("时间差", "Delta"))
+                .tooltip(tr(
+                    "显示与上一条日志的时间差（ΔT）",
+                    "Show time delta from the previous log entry (ΔT)",
+                ))
+                .changed()
+            {
                 display_dirty = true;
             }
-            ui.checkbox(&mut session.auto_scroll, "自动滚动")
-                .tooltip("自动滚屏；关闭则固定在当前位置（Alt+W 切换）");
+            if ui
+                .checkbox(&mut session.show_tx, tr("显示发送", "Show TX"))
+                .changed()
+            {
+                display_dirty = true;
+            }
+            ui.checkbox(&mut session.auto_scroll, tr("自动滚动", "Auto Scroll"))
+                .tooltip(tr(
+                    "自动滚屏；关闭则固定在当前位置（Alt+W 切换）",
+                    "Auto-scroll; when off, stay at current position (Alt+W toggles)",
+                ));
             ui.vertical_separator();
-            if ui.button("清空").small().tooltip("清空当前日志").clicked() {
+            if ui
+                .button(tr("清空", "Clear"))
+                .small()
+                .tooltip(tr("清空当前日志", "Clear current log"))
+                .clicked()
+            {
                 session.clear_log();
             }
             let selected_count = session.selected_log_count();
             if ui
-                .button("复制")
+                .button(tr("复制", "Copy"))
                 .small()
                 .disabled(selected_count == 0)
-                .tooltip("复制框选的日志行（鼠标悬停在日志区时 Ctrl+A 全选、Ctrl+C 复制）")
+                .tooltip(tr(
+                    "复制框选的日志行（鼠标悬停在日志区时 Ctrl+A 全选、Ctrl+C 复制）",
+                    "Copy selected log lines (with pointer over log: Ctrl+A selects all, Ctrl+C copies)",
+                ))
                 .clicked()
             {
                 let text = session.copy_selected_text();
                 if !text.is_empty() {
                     ui.copy_text(text.as_str());
-                    session.toast = Some(format!("已复制 {selected_count} 行"));
+                    session.toast = Some(format!(
+                        "{} {selected_count} {}",
+                        tr("已复制", "Copied"),
+                        tr("行", "lines")
+                    ));
                 }
             }
             if ui
-                .button("保存")
+                .button(tr("保存", "Save"))
                 .small()
-                .tooltip("保存当前日志到文件")
+                .tooltip(tr("保存当前日志到文件", "Save current log to a file"))
                 .clicked()
             {
                 *pending_save = Some(session.id);
                 ui.show_file_dialog(
                     "save_log",
                     FileDialog::save_file()
-                        .filter("文本日志", &["txt", "log"])
+                        .filter(tr("文本日志", "Text logs"), &["txt", "log"])
                         .file_name("serial_log.txt"),
                 );
             }
             if ui
                 .button("HTML")
                 .small()
-                .tooltip("导出带样式的独立 HTML 日志")
+                .tooltip(tr(
+                    "导出带样式的独立 HTML 日志",
+                    "Export a standalone styled HTML log",
+                ))
                 .clicked()
             {
                 *pending_html = Some(session.id);
                 ui.show_file_dialog(
                     "export_html",
                     FileDialog::save_file()
-                        .filter("HTML 网页", &["html", "htm"])
+                        .filter(tr("HTML 网页", "HTML pages"), &["html", "htm"])
                         .file_name("serial_log.html"),
                 );
             }
             if ui
                 .button("CSV")
                 .small()
-                .tooltip("导出当前日志为 CSV 文件")
+                .tooltip(tr("导出当前日志为 CSV 文件", "Export current log as a CSV file"))
                 .clicked()
             {
                 *pending_log_csv = Some(session.id);
                 ui.show_file_dialog(
                     "export_log_csv",
                     FileDialog::save_file()
-                        .filter("CSV 文件", &["csv"])
+                        .filter(tr("CSV 文件", "CSV files"), &["csv"])
                         .file_name("serial_log.csv"),
                 );
             }
             if ui
-                .button("上传")
+                .button(tr("上传", "Upload"))
                 .small()
-                .tooltip("上传当前日志：配置了上传接口则 POST 到该接口，否则生成局域网链接（在“设置”中配置接口）")
+                .tooltip(tr(
+                    "上传当前日志：配置了上传接口则 POST 到该接口，否则生成局域网链接（在“设置”中配置接口）",
+                    "Upload current log: POST to the configured endpoint, or generate a LAN link (configure in Settings)",
+                ))
                 .clicked()
             {
                 upload_log(ui, session, share, upload_url);
             }
             ui.vertical_separator();
             let protocol_opts = [
-                (Protocol::Raw, "原始数据"),
+                (Protocol::Raw, tr("原始数据", "Raw")),
                 (Protocol::ModbusRtu, "Modbus RTU"),
-                (Protocol::Custom, "自定义解析"),
+                (Protocol::Custom, tr("自定义解析", "Custom Parse")),
             ];
             if ui
                 .select(&mut session.protocol, &protocol_opts)
                 .w(140)
-                .tooltip("接收数据解析协议")
+                .tooltip(tr("接收数据解析协议", "Protocol for parsing received data"))
                 .changed()
                 && session.protocol != previous_protocol
             {
@@ -162,7 +196,7 @@ pub(crate) fn upload_log(
 ) {
     let text = session.export_log_text();
     if text.trim().is_empty() {
-        session.toast = Some("日志为空，无法上传".to_string());
+        session.toast = Some(tr("日志为空，无法上传", "Log is empty, nothing to upload").to_string());
         return;
     }
     let endpoint = upload_url.trim().to_string();
@@ -177,7 +211,7 @@ pub(crate) fn upload_log(
             Ok(body) => {
                 let body = body.trim().to_string();
                 let summary = if body.is_empty() {
-                    "(空响应)".to_string()
+                    tr("(空响应)", "(empty response)").to_string()
                 } else {
                     body.chars().take(300).collect::<String>()
                 };
@@ -188,10 +222,21 @@ pub(crate) fn upload_log(
                 };
                 ui.copy_text(copied.as_str());
                 session.push_note(
-                    format!("日志已上传到 {endpoint}，响应: {summary}（已复制到剪贴板）"),
+                    format!(
+                        "{} {endpoint}, {}: {summary} ({})",
+                        tr("日志已上传到", "Log uploaded to"),
+                        tr("响应", "response"),
+                        tr("已复制到剪贴板", "copied to clipboard")
+                    ),
                     EntryKind::Note,
                 );
-                session.toast = Some("日志已上传到接口，响应已复制到剪贴板".to_string());
+                session.toast = Some(
+                    tr(
+                        "日志已上传到接口，响应已复制到剪贴板",
+                        "Log uploaded to endpoint, response copied to clipboard",
+                    )
+                    .to_string(),
+                );
             }
             Err(e) => {
                 session.last_error = Some(e.clone());
@@ -216,10 +261,26 @@ pub(crate) fn upload_log(
         let url = server.publish(text);
         ui.copy_text(url.as_str());
         session.push_note(
-            format!("日志已上传，链接已复制到剪贴板: {url}（同一局域网内其他电脑用浏览器打开）"),
+            format!(
+                "{}: {url} ({})",
+                tr(
+                    "日志已上传，链接已复制到剪贴板",
+                    "Log uploaded, link copied to clipboard"
+                ),
+                tr(
+                    "同一局域网内其他电脑用浏览器打开",
+                    "open in a browser on another PC on the same LAN"
+                )
+            ),
             EntryKind::Note,
         );
-        session.toast = Some("日志已上传，链接已复制到剪贴板".to_string());
+        session.toast = Some(
+            tr(
+                "日志已上传，链接已复制到剪贴板",
+                "Log uploaded, link copied to clipboard",
+            )
+            .to_string(),
+        );
     }
 }
 
@@ -245,68 +306,90 @@ pub(crate) fn log_ui(ui: &mut Ui<'_>, session: &mut Session, pending_import: &mu
         .items_center()
         .flex_wrap()
         .children(|ui| {
-            ui.text("搜索").text_sm().muted();
+            ui.text(tr("搜索", "Search")).text_sm().muted();
             if ui
                 .text_input(&mut session.log_search)
                 .w(150)
-                .placeholder("过滤/高亮关键字")
+                .placeholder(tr("过滤/高亮关键字", "Filter/highlight keyword"))
                 .clearable()
                 .changed()
             {
                 display_dirty = true;
             }
             if ui
-                .checkbox(&mut session.filter_log, "仅显示匹配")
-                .tooltip("只显示包含搜索关键字的日志行")
+                .checkbox(&mut session.filter_log, tr("仅显示匹配", "Matches Only"))
+                .tooltip(tr(
+                    "只显示包含搜索关键字的日志行",
+                    "Only show log lines containing the search keyword",
+                ))
                 .changed()
             {
                 display_dirty = true;
             }
-            ui.text("高亮").text_sm().muted();
+            ui.text(tr("高亮", "Highlight")).text_sm().muted();
             if ui
                 .text_input(&mut session.log_keywords)
                 .w(120)
-                .placeholder("关键字[:颜色]")
-                .tooltip("多个关键字用逗号分隔；可用 关键字:颜色 指定高亮色，如 error:red")
+                .placeholder(tr("关键字[:颜色]", "keyword[:color]"))
+                .tooltip(tr(
+                    "多个关键字用逗号分隔；可用 关键字:颜色 指定高亮色，如 error:red",
+                    "Separate keywords with commas; use keyword:color to set a color, e.g. error:red",
+                ))
                 .clearable()
                 .changed()
             {
                 display_dirty = true;
             }
             if ui
-                .button("规则")
+                .button(tr("规则", "Rules"))
                 .small()
-                .tooltip("编辑高亮关键字与颜色")
+                .tooltip(tr("编辑高亮关键字与颜色", "Edit highlight keywords and colors"))
                 .clicked()
             {
                 ui.open_dialog("highlight_rules");
             }
-            ui.checkbox(&mut session.keyword_notify, "提示")
-                .tooltip("收到匹配高亮关键字的 RX 数据时发出提示音并闪烁任务栏")
+            ui.checkbox(&mut session.keyword_notify, tr("提示", "Alert"))
+                .tooltip(tr(
+                    "收到匹配高亮关键字的 RX 数据时发出提示音并闪烁任务栏",
+                    "Play a sound and flash taskbar when RX data matches a highlight keyword",
+                ))
                 .changed();
             ui.vertical_separator();
-            let pause_label = if session.paused { "继续" } else { "暂停" };
+            let pause_label = if session.paused {
+                tr("继续", "Resume")
+            } else {
+                tr("暂停", "Pause")
+            };
             if ui
                 .button(pause_label)
                 .small()
-                .tooltip("暂停/继续采集：暂停期间收到的数据不记录")
+                .tooltip(tr(
+                    "暂停/继续采集：暂停期间收到的数据不记录",
+                    "Pause/resume capture: data received while paused is not recorded",
+                ))
                 .clicked()
             {
                 session.paused = !session.paused;
             }
             if session.paused {
-                ui.text("已暂停").text_sm().text_color(theme.danger);
+                ui.text(tr("已暂停", "Paused"))
+                    .text_sm()
+                    .text_color(theme.danger);
             }
             ui.vertical_separator();
             if ui
-                .checkbox(&mut session.auto_save, "自动保存")
-                .tooltip("实时把日志写入 logs 目录（约 5MB 自动分片）")
+                .checkbox(&mut session.auto_save, tr("自动保存", "Auto Save"))
+                .tooltip(tr(
+                    "实时把日志写入 logs 目录（约 5MB 自动分片）",
+                    "Write log to the logs directory in real time (~5MB auto-split)",
+                ))
                 .changed()
             {
                 session.sync_auto_save();
                 let message = if session.auto_save {
                     format!(
-                        "自动保存到: {}",
+                        "{}: {}",
+                        tr("自动保存到", "Auto-saving to"),
                         session
                             .auto_save_path
                             .as_ref()
@@ -314,7 +397,7 @@ pub(crate) fn log_ui(ui: &mut Ui<'_>, session: &mut Session, pending_import: &mu
                             .unwrap_or_default()
                     )
                 } else {
-                    "已停止自动保存".to_string()
+                    tr("已停止自动保存", "Auto-save stopped").to_string()
                 };
                 session.toast = Some(message);
             }
@@ -331,15 +414,18 @@ pub(crate) fn log_ui(ui: &mut Ui<'_>, session: &mut Session, pending_import: &mu
                 }
             }
             if ui
-                .button("导入")
+                .button(tr("导入", "Import"))
                 .small()
-                .tooltip("导入已保存的日志文件；RX 数据会按当前协议重新解析并进入可视化")
+                .tooltip(tr(
+                    "导入已保存的日志文件；RX 数据会按当前协议重新解析并进入可视化",
+                    "Import a saved log file; RX data is re-parsed with the current protocol and fed to visualization",
+                ))
                 .clicked()
             {
                 *pending_import = Some(session.id);
                 ui.show_file_dialog(
                     "import_log",
-                    FileDialog::open_file().filter("日志文件", &["txt", "log"]),
+                    FileDialog::open_file().filter(tr("日志文件", "Log files"), &["txt", "log"]),
                 );
             }
         });
@@ -356,7 +442,11 @@ pub(crate) fn log_ui(ui: &mut Ui<'_>, session: &mut Session, pending_import: &mu
             .rounded_md()
             .center()
             .children(|ui| {
-                ui.text("暂无数据，打开设备后接收/发送内容会显示在这里").muted();
+                ui.text(tr(
+                    "暂无数据，打开设备后接收/发送内容会显示在这里",
+                    "No data yet. Open a device and sent/received content will appear here",
+                ))
+                .muted();
             });
         return;
     }

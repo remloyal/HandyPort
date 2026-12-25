@@ -1,5 +1,6 @@
 use cpui::{FileDialog, Ui};
 
+use crate::i18n::tr;
 use crate::session::{
     ChecksumKind, CustomRule, FrameMode, LineEnding, Session, custom_frame_config_error,
     format_hex_inline,
@@ -16,134 +17,155 @@ pub(crate) fn custom_ui(ui: &mut Ui<'_>, session: &mut Session) {
         .items_center()
         .flex_wrap()
         .children(|ui| {
-            ui.text("自定义解析").text_sm().muted();
-            ui.text("拆帧方式").text_sm().muted();
+            ui.text(tr("自定义解析", "Custom Parser")).text_sm().muted();
+            ui.text(tr("拆帧方式", "Framing")).text_sm().muted();
             let mode_opts = [
-                (FrameMode::Separator, "分隔符"),
-                (FrameMode::HeaderFooter, "帧头帧尾"),
-                (FrameMode::LengthField, "长度字段"),
-                (FrameMode::FixedLength, "固定长度"),
+                (FrameMode::Separator, tr("分隔符", "Delimiter")),
+                (FrameMode::HeaderFooter, tr("帧头帧尾", "Header/Footer")),
+                (FrameMode::LengthField, tr("长度字段", "Length Field")),
+                (FrameMode::FixedLength, tr("固定长度", "Fixed Length")),
             ];
             if ui
                 .select(&mut session.custom.frame_mode, &mode_opts)
                 .w(104)
-                .tooltip("分隔符：按分隔符拆帧；帧头帧尾：按 HEX 帧头/帧尾拆帧；长度字段：按帧内长度值拆帧；固定长度：每 N 字节一帧")
+                .tooltip(tr(
+                    "分隔符：按分隔符拆帧；帧头帧尾：按 HEX 帧头/帧尾拆帧；长度字段：按帧内长度值拆帧；固定长度：每 N 字节一帧",
+                    "Delimiter: split by delimiter; Header/Footer: split by HEX header/footer; Length Field: split by length value in frame; Fixed Length: one frame per N bytes",
+                ))
                 .changed()
             {
                 frame_changed = true;
             }
             match session.custom.frame_mode {
                 FrameMode::Separator => {
-                    ui.text("帧分隔符").text_sm().muted();
+                    ui.text(tr("帧分隔符", "Frame Delimiter")).text_sm().muted();
                     if ui
                         .text_input(&mut session.custom.frame_sep)
                         .mono()
                         .w(70)
                         .placeholder("\\n")
-                        .tooltip("帧分隔符，支持 \\n \\r \\t \\0 \\xNN 转义；留空表示每次接收为一段")
+                        .tooltip(tr(
+                            "帧分隔符，支持 \\n \\r \\t \\0 \\xNN 转义；留空表示每次接收为一段",
+                            "Frame delimiter, supports \\n \\r \\t \\0 \\xNN escapes; empty = each receive is one chunk",
+                        ))
                         .changed()
                     {
                         frame_changed = true;
                     }
                 }
                 FrameMode::HeaderFooter => {
-                    ui.text("帧头").text_sm().muted();
+                    ui.text(tr("帧头", "Header")).text_sm().muted();
                     if ui
                         .text_input(&mut session.custom.header)
                         .mono()
                         .w(90)
                         .placeholder("AA 55")
-                        .tooltip("帧头 HEX，字节用空格分隔，如 AA 55；留空表示不限制帧头")
+                        .tooltip(tr(
+                            "帧头 HEX，字节用空格分隔，如 AA 55；留空表示不限制帧头",
+                            "Header HEX, space-separated bytes e.g. AA 55; empty = no header constraint",
+                        ))
                         .changed()
                     {
                         frame_changed = true;
                     }
-                    ui.text("帧尾").text_sm().muted();
+                    ui.text(tr("帧尾", "Footer")).text_sm().muted();
                     if ui
                         .text_input(&mut session.custom.footer)
                         .mono()
                         .w(90)
                         .placeholder("0D 0A")
-                        .tooltip("帧尾 HEX，如 0D 0A；为空时无法判断帧结束，暂不拆帧")
+                        .tooltip(tr(
+                            "帧尾 HEX，如 0D 0A；为空时无法判断帧结束，暂不拆帧",
+                            "Footer HEX e.g. 0D 0A; if empty, frame end cannot be detected and framing is skipped",
+                        ))
                         .changed()
                     {
                         frame_changed = true;
                     }
                 }
                 FrameMode::LengthField => {
-                    ui.text("帧头").text_sm().muted();
+                    ui.text(tr("帧头", "Header")).text_sm().muted();
                     if ui
                         .text_input(&mut session.custom.header)
                         .mono()
                         .w(90)
                         .placeholder("AA 55")
-                        .tooltip("帧头 HEX，字节用空格分隔，如 AA 55；留空表示无帧头")
+                        .tooltip(tr(
+                            "帧头 HEX，字节用空格分隔，如 AA 55；留空表示无帧头",
+                            "Header HEX, space-separated bytes e.g. AA 55; empty = no header",
+                        ))
                         .changed()
                     {
                         frame_changed = true;
                     }
-                    ui.text("长度偏移").text_sm().muted();
+                    ui.text(tr("长度偏移", "Length Offset")).text_sm().muted();
                     if ui
                         .number_input(&mut session.custom.length_offset, 0..=65_535)
                         .w(64)
-                        .tooltip("长度字段距帧起始（含帧头）的字节偏移")
+                        .tooltip(tr(
+                            "长度字段距帧起始（含帧头）的字节偏移",
+                            "Byte offset of length field from frame start (including header)",
+                        ))
                         .changed()
                     {
                         frame_changed = true;
                     }
-                    ui.text("长度字节").text_sm().muted();
+                    ui.text(tr("长度字节", "Length Bytes")).text_sm().muted();
                     let size_opts = [(1u8, "1"), (2, "2"), (4, "4")];
                     if ui
                         .select(&mut session.custom.length_size, &size_opts)
                         .w(56)
-                        .tooltip("长度字段占用的字节数")
+                        .tooltip(tr("长度字段占用的字节数", "Bytes occupied by the length field"))
                         .changed()
                     {
                         frame_changed = true;
                     }
-                    ui.text("端序").text_sm().muted();
-                    let endian_opts = [(false, "小端"), (true, "大端")];
+                    ui.text(tr("端序", "Endian")).text_sm().muted();
+                    let endian_opts = [(false, tr("小端", "Little")), (true, tr("大端", "Big"))];
                     if ui
                         .select(&mut session.custom.length_big_endian, &endian_opts)
                         .w(76)
-                        .tooltip("长度字段的字节序")
+                        .tooltip(tr("长度字段的字节序", "Byte order of the length field"))
                         .changed()
                     {
                         frame_changed = true;
                     }
-                    ui.text("调整").text_sm().muted();
+                    ui.text(tr("调整", "Adjust")).text_sm().muted();
                     if ui
                         .number_input(&mut session.custom.length_adjust, -4096..=4096)
                         .w(72)
-                        .tooltip("总帧长 = 长度字段值 + 调整值；可补偿长度是否含帧头/帧尾或校验")
+                        .tooltip(tr(
+                            "总帧长 = 长度字段值 + 调整值；可补偿长度是否含帧头/帧尾或校验",
+                            "Total frame length = length value + adjust; compensates for header/footer or checksum inclusion",
+                        ))
                         .changed()
                     {
                         frame_changed = true;
                     }
                 }
                 FrameMode::FixedLength => {
-                    ui.text("帧长").text_sm().muted();
+                    ui.text(tr("帧长", "Frame Length")).text_sm().muted();
                     if ui
                         .number_input(&mut session.custom.fixed_length, 1..=65_536)
                         .w(72)
-                        .tooltip("每帧固定字节数")
+                        .tooltip(tr("每帧固定字节数", "Fixed bytes per frame"))
                         .changed()
                     {
                         frame_changed = true;
                     }
                 }
             }
-            ui.text("关键字").text_sm().muted();
+            ui.text(tr("关键字", "Keywords")).text_sm().muted();
             ui.text_input(&mut session.custom.keywords)
                 .w(180)
-                .placeholder("过滤/高亮，逗号分隔")
+                .placeholder(tr("过滤/高亮，逗号分隔", "Filter/highlight, comma-separated"))
                 .clearable();
-            ui.text("波形字段").text_sm().muted();
+            ui.text(tr("波形字段", "Plot Field")).text_sm().muted();
             ui.text_input(&mut session.custom.plot_field)
                 .w(96)
-                .placeholder("首个数值")
+                .placeholder(tr("首个数值", "First number"))
                 .clearable();
-            if ui.button("应用规则").small().clicked() {
+            if ui.button(tr("应用规则", "Apply Rules")).small().clicked() {
                 apply = true;
             }
             if let Some(err) = custom_frame_config_error(&session.custom) {
@@ -161,18 +183,21 @@ pub(crate) fn custom_ui(ui: &mut Ui<'_>, session: &mut Session) {
             .gap(6.0)
             .items_center()
             .children(|ui| {
-                ui.text("字段名").text_sm().muted();
+                ui.text(tr("字段名", "Field Name")).text_sm().muted();
                 ui.text_input(&mut session.custom.rules[index].name)
                     .w(96)
-                    .placeholder("名称");
-                ui.text("正则").text_sm().muted();
+                    .placeholder(tr("名称", "Name"));
+                ui.text(tr("正则", "Regex")).text_sm().muted();
                 let submitted = ui
                     .text_input(&mut session.custom.rules[index].pattern)
                     .mono()
                     .w(360)
-                    .placeholder("正则表达式，取第 1 个捕获组或整个匹配")
+                    .placeholder(tr(
+                        "正则表达式，取第 1 个捕获组或整个匹配",
+                        "Regex; uses capture group 1 or the whole match",
+                    ))
                     .submitted();
-                if ui.button("删除").small().clicked() {
+                if ui.button(tr("删除", "Delete")).small().clicked() {
                     remove = Some(index);
                 }
                 if submitted {
@@ -186,13 +211,16 @@ pub(crate) fn custom_ui(ui: &mut Ui<'_>, session: &mut Session) {
         .items_center()
         .flex_wrap()
         .children(|ui| {
-            if ui.button("+ 添加规则").small().clicked() {
+            if ui.button(tr("+ 添加规则", "+ Add Rule")).small().clicked() {
                 session.custom.rules.push(CustomRule {
-                    name: format!("字段{}", session.custom.rules.len() + 1),
+                    name: format!("{}{}", tr("字段", "Field "), session.custom.rules.len() + 1),
                     pattern: String::new(),
                 });
             }
-            ui.text("按选中方式拆帧后逐条应用字段正则；关键字非空时只显示命中帧并高亮")
+            ui.text(tr(
+                "按选中方式拆帧后逐条应用字段正则；关键字非空时只显示命中帧并高亮",
+                "Frames are split as selected, then each field regex is applied; if keywords are set, only matching frames are shown and highlighted",
+            ))
                 .text_sm()
                 .muted();
         });
@@ -235,7 +263,7 @@ pub(crate) fn send_ui(
                 .items_center()
                 .flex_wrap()
                 .children(|ui| {
-                    ui.text("快捷").text_sm().muted();
+                    ui.text(tr("快捷", "Quick")).text_sm().muted();
                     for (name, payload) in commands {
                         if ui
                             .button(name.as_str())
@@ -252,22 +280,27 @@ pub(crate) fn send_ui(
                         }
                     }
                     if ui
-                        .button("编辑")
+                        .button(tr("编辑", "Edit"))
                         .small()
-                        .tooltip("编辑快捷命令列表")
+                        .tooltip(tr("编辑快捷命令列表", "Edit quick commands"))
                         .clicked()
                     {
                         ui.open_dialog("commands");
                     }
                     ui.vertical_separator();
-                    ui.text("工具").text_sm().muted();
-                    if ui.button("HEX↔文本").small().tooltip("Alt+E：十六进制与文本互转").clicked() {
+                    ui.text(tr("工具", "Tools")).text_sm().muted();
+                    if ui
+                        .button(tr("HEX↔文本", "HEX↔Text"))
+                        .small()
+                        .tooltip(tr("Alt+E：十六进制与文本互转", "Alt+E: convert between HEX and text"))
+                        .clicked()
+                    {
                         session.toggle_hex_text();
                     }
                     if ui
-                        .button("时间戳")
+                        .button(tr("时间戳", "Timestamp"))
                         .small()
-                        .tooltip("Alt+D：Unix 时间戳↔本地时间")
+                        .tooltip(tr("Alt+D：Unix 时间戳↔本地时间", "Alt+D: Unix timestamp↔local time"))
                         .clicked()
                     {
                         session.toggle_timestamp();
@@ -275,15 +308,15 @@ pub(crate) fn send_ui(
                     if ui
                         .button("JSON")
                         .small()
-                        .tooltip("F2：格式化发送框中的 JSON")
+                        .tooltip(tr("F2：格式化发送框中的 JSON", "F2: format JSON in the send box"))
                         .clicked()
                     {
                         session.format_json();
                     }
                     if ui
-                        .button("合并行")
+                        .button(tr("合并行", "Merge Lines"))
                         .small()
-                        .tooltip("F3：把发送框内容合并为一行")
+                        .tooltip(tr("F3：把发送框内容合并为一行", "F3: merge send box content into one line"))
                         .clicked()
                     {
                         session.merge_lines();
@@ -292,7 +325,10 @@ pub(crate) fn send_ui(
                     if ui
                         .button("CRC16")
                         .small()
-                        .tooltip("在 HEX 发送内容后追加 CRC16-Modbus（低字节在前）")
+                        .tooltip(tr(
+                            "在 HEX 发送内容后追加 CRC16-Modbus（低字节在前）",
+                            "Append CRC16-Modbus to HEX send data (low byte first)",
+                        ))
                         .clicked()
                     {
                         session.append_checksum(ChecksumKind::Crc16);
@@ -300,41 +336,47 @@ pub(crate) fn send_ui(
                     if ui
                         .button("CRC32")
                         .small()
-                        .tooltip("追加 CRC32 (IEEE，小端)")
+                        .tooltip(tr("追加 CRC32 (IEEE，小端)", "Append CRC32 (IEEE, little-endian)"))
                         .clicked()
                     {
                         session.append_checksum(ChecksumKind::Crc32);
                     }
                     if ui
-                        .button("累加和")
+                        .button(tr("累加和", "Sum8"))
                         .small()
-                        .tooltip("追加 8 位累加和")
+                        .tooltip(tr("追加 8 位累加和", "Append 8-bit sum"))
                         .clicked()
                     {
                         session.append_checksum(ChecksumKind::Sum8);
                     }
                     ui.vertical_separator();
                     if ui
-                        .button("发送文件")
+                        .button(tr("发送文件", "Send File"))
                         .small()
-                        .tooltip("选择本地文件，按当前连接分块发送")
+                        .tooltip(tr("选择本地文件，按当前连接分块发送", "Pick a local file and send it in chunks over the current connection"))
                         .clicked()
                     {
                         *pending_send_file = Some(session.id);
                         ui.show_file_dialog("send_file", FileDialog::open_file());
                     }
                     if ui
-                        .button("自动应答")
+                        .button(tr("自动应答", "Auto Reply"))
                         .small()
-                        .tooltip("配置收到匹配内容时自动发送的回复规则")
+                        .tooltip(tr(
+                            "配置收到匹配内容时自动发送的回复规则",
+                            "Configure rules that auto-send replies when received data matches",
+                        ))
                         .clicked()
                     {
                         ui.open_dialog("auto_reply");
                     }
                     if ui
-                        .button("脚本")
+                        .button(tr("脚本", "Script"))
                         .small()
-                        .tooltip("用 Lua 脚本在收发数据时做转换/自动回复")
+                        .tooltip(tr(
+                            "用 Lua 脚本在收发数据时做转换/自动回复",
+                            "Use Lua scripts to transform/auto-reply on send and receive",
+                        ))
                         .clicked()
                     {
                         ui.open_dialog("script");
@@ -344,10 +386,15 @@ pub(crate) fn send_ui(
                         .clone()
                         .map(|name| (name, session.file_queue_len()));
                     if let Some((name, remaining)) = file_status {
-                        ui.text(format!("发送文件 {name}: 剩余 {remaining} 包"))
-                            .text_sm()
-                            .muted();
-                        if ui.button("停止文件").small().clicked() {
+                        ui.text(format!(
+                            "{} {name}: {} {remaining} {}",
+                            tr("发送文件", "Sending file"),
+                            tr("剩余", "remaining"),
+                            tr("包", "packets")
+                        ))
+                        .text_sm()
+                        .muted();
+                        if ui.button(tr("停止文件", "Stop File")).small().clicked() {
                             session.cancel_file();
                         }
                     }
@@ -359,11 +406,15 @@ pub(crate) fn send_ui(
                 .children(|ui| {
                     let submitted = ui
                         .text_input(&mut session.send_text)
-                        .placeholder("输入发送内容，Enter 发送")
+                        .placeholder(tr("输入发送内容，Enter 发送", "Enter send content, press Enter to send"))
                         .mono()
                         .w_fill()
                         .submitted();
-                    let clicked = ui.button("发送").primary().disabled(!open).clicked();
+                    let clicked = ui
+                        .button(tr("发送", "Send"))
+                        .primary()
+                        .disabled(!open)
+                        .clicked();
                     if (clicked || submitted) && session.send_current() {
                         let text = session.send_text.clone();
                         history.record(&text);
@@ -376,20 +427,20 @@ pub(crate) fn send_ui(
                 .items_center()
                 .flex_wrap()
                 .children(|ui| {
-                    ui.checkbox(&mut session.send_hex, "HEX 发送");
+                    ui.checkbox(&mut session.send_hex, tr("HEX 发送", "Send HEX"));
                     let endings = [
-                        (LineEnding::None, "无行尾"),
+                        (LineEnding::None, tr("无行尾", "No ending")),
                         (LineEnding::CrLf, "\\r\\n"),
                         (LineEnding::Lf, "\\n"),
                         (LineEnding::Cr, "\\r"),
                     ];
                     ui.select(&mut session.line_ending, &endings)
                         .w(100)
-                        .tooltip("发送时追加的行尾");
+                        .tooltip(tr("发送时追加的行尾", "Line ending appended when sending"));
 
                     let entries = history.entries();
                     let mut options: Vec<(usize, String)> = Vec::with_capacity(entries.len() + 1);
-                    options.push((0, "历史记录".to_string()));
+                    options.push((0, tr("历史记录", "History").to_string()));
                     for (index, item) in entries.iter().enumerate() {
                         let mut label = item.replace(['\r', '\n'], " ");
                         if label.chars().count() > 48 {
@@ -401,7 +452,7 @@ pub(crate) fn send_ui(
                     if ui
                         .select(&mut selected, &options)
                         .w(160)
-                        .tooltip("所有会话共享，已保存到本地")
+                        .tooltip(tr("所有会话共享，已保存到本地", "Shared across sessions, saved locally"))
                         .changed()
                     {
                         if selected > 0 {
@@ -412,9 +463,9 @@ pub(crate) fn send_ui(
                         session.history_index = selected;
                     }
                     if ui
-                        .button("管理")
+                        .button(tr("管理", "Manage"))
                         .small()
-                        .tooltip("搜索、使用或删除发送历史")
+                        .tooltip(tr("搜索、使用或删除发送历史", "Search, use, or delete send history"))
                         .clicked()
                     {
                         ui.open_dialog("history");
@@ -423,11 +474,17 @@ pub(crate) fn send_ui(
                     ui.vertical_separator();
                     // 循环发送：独立功能，单行时重复当前内容，多行批量时逐条轮发
                     if ui
-                        .checkbox(&mut session.loop_send, "循环发送")
+                        .checkbox(&mut session.loop_send, tr("循环发送", "Loop Send"))
                         .tooltip(if session.batch_mode {
-                            "按设定间隔在批量文本的各行之间循环发送"
+                            tr(
+                                "按设定间隔在批量文本的各行之间循环发送",
+                                "Cycle through batch text lines at the configured interval",
+                            )
                         } else {
-                            "按设定间隔重复发送上方单行内容"
+                            tr(
+                                "按设定间隔重复发送上方单行内容",
+                                "Repeat the single-line content above at the configured interval",
+                            )
                         })
                         .changed()
                     {
@@ -438,7 +495,7 @@ pub(crate) fn send_ui(
                         .number_input(&mut session.auto_interval_ms, 10..=600_000)
                         .step(10)
                         .w(78)
-                        .tooltip("循环发送间隔（毫秒）")
+                        .tooltip(tr("循环发送间隔（毫秒）", "Loop send interval (ms)"))
                         .changed()
                     {
                         session.reset_auto_timer();
@@ -447,7 +504,10 @@ pub(crate) fn send_ui(
 
                     ui.vertical_separator();
                     // 多行批量：独立功能，控制批量文本框与一次性批量发送
-                    if ui.checkbox(&mut session.batch_mode, "多行批量").changed() {
+                    if ui
+                        .checkbox(&mut session.batch_mode, tr("多行批量", "Batch Mode"))
+                        .changed()
+                    {
                         session.reset_auto_timer();
                         session.batch_index = 0;
                     }
@@ -462,7 +522,10 @@ pub(crate) fn send_ui(
                         .mono()
                         .h(76.0)
                         .w_fill()
-                        .placeholder("每行一条命令，空行忽略；HEX 模式下每行按十六进制解析");
+                        .placeholder(tr(
+                            "每行一条命令，空行忽略；HEX 模式下每行按十六进制解析",
+                            "One command per line, blank lines ignored; in HEX mode each line is parsed as hex",
+                        ));
                     let line_count = session.batch_lines().len();
                     ui.row()
                         .w_fill()
@@ -471,7 +534,7 @@ pub(crate) fn send_ui(
                         .flex_wrap()
                         .children(|ui| {
                             if ui
-                                .button("批量发送")
+                                .button(tr("批量发送", "Send Batch"))
                                 .primary()
                                 .disabled(!open || line_count == 0)
                                 .clicked()
@@ -483,7 +546,10 @@ pub(crate) fn send_ui(
                                         }
                                         session.history_index = 0;
                                         session.toast = Some(format!(
-                                            "开始批量发送 {count} 条（间隔 {} ms）",
+                                            "{} {count} {} ({} {} ms)",
+                                            tr("开始批量发送", "Batch send started:"),
+                                            tr("条", "items"),
+                                            tr("间隔", "interval"),
                                             session.batch_delay_ms
                                         ));
                                     }
@@ -494,24 +560,39 @@ pub(crate) fn send_ui(
                                     }
                                 }
                             }
-                            ui.text("行间隔").text_sm().muted();
+                            ui.text(tr("行间隔", "Line Delay")).text_sm().muted();
                             ui.number_input(&mut session.batch_delay_ms, 0..=10_000)
                                 .step(10)
                                 .w(64)
-                                .tooltip("批量发送每行之间的间隔（毫秒，0 = 连续发送）");
+                                .tooltip(tr(
+                                    "批量发送每行之间的间隔（毫秒，0 = 连续发送）",
+                                    "Delay between batch lines (ms, 0 = continuous)",
+                                ));
                             ui.text("ms").text_sm().muted();
                             let queued = session.batch_queue_len();
                             if queued > 0 {
-                                ui.text(format!("队列剩余 {queued} 条"))
-                                    .text_sm()
-                                    .mono();
-                                if ui.button("停止").small().clicked() {
+                                ui.text(format!(
+                                    "{} {queued} {}",
+                                    tr("队列剩余", "Queued"),
+                                    tr("条", "items")
+                                ))
+                                .text_sm()
+                                .mono();
+                                if ui.button(tr("停止", "Stop")).small().clicked() {
                                     session.cancel_batch();
-                                    session.toast = Some("已停止批量发送".to_string());
+                                    session.toast = Some(
+                                        tr("已停止批量发送", "Batch send stopped").to_string(),
+                                    );
                                 }
                             }
                             ui.text(format!(
-                                "共 {line_count} 条；开启“循环发送”后按上方间隔逐条轮发"
+                                "{} {line_count} {}; {}",
+                                tr("共", "Total"),
+                                tr("条", "items"),
+                                tr(
+                                    "开启“循环发送”后按上方间隔逐条轮发",
+                                    "enable Loop Send to cycle through them at the interval above"
+                                )
                             ))
                             .text_sm()
                             .muted();
@@ -530,66 +611,72 @@ pub(crate) fn modbus_ui(ui: &mut Ui<'_>, session: &mut Session) {
         .items_center()
         .flex_wrap()
         .children(|ui| {
-            ui.text("Modbus 组帧").text_sm().muted();
-            ui.text("从机").text_sm().muted();
+            ui.text(tr("Modbus 组帧", "Modbus Builder")).text_sm().muted();
+            ui.text(tr("从机", "Slave")).text_sm().muted();
             ui.number_input(&mut session.modbus_build.addr, 1..=247)
                 .w(56)
                 .no_steppers();
             let fc_opts = [
-                (1u8, "01 读线圈"),
-                (2, "02 读离散输入"),
-                (3, "03 读保持寄存器"),
-                (4, "04 读输入寄存器"),
-                (5, "05 写单个线圈"),
-                (6, "06 写单个寄存器"),
-                (0x0F, "0F 写多个线圈"),
-                (0x10, "10 写多个寄存器"),
+                (1u8, tr("01 读线圈", "01 Read Coils")),
+                (2, tr("02 读离散输入", "02 Read Discrete Inputs")),
+                (3, tr("03 读保持寄存器", "03 Read Holding Registers")),
+                (4, tr("04 读输入寄存器", "04 Read Input Registers")),
+                (5, tr("05 写单个线圈", "05 Write Single Coil")),
+                (6, tr("06 写单个寄存器", "06 Write Single Register")),
+                (0x0F, tr("0F 写多个线圈", "0F Write Multiple Coils")),
+                (0x10, tr("10 写多个寄存器", "10 Write Multiple Registers")),
             ];
             ui.select(&mut session.modbus_build.fc, &fc_opts).w(185);
-            ui.text("起始").text_sm().muted();
+            ui.text(tr("起始", "Start")).text_sm().muted();
             ui.number_input(&mut session.modbus_build.start, 0..=65535)
                 .w(78)
                 .no_steppers();
             match fc {
                 5 => {
-                    ui.text("值").text_sm().muted();
+                    ui.text(tr("值", "Value")).text_sm().muted();
                     ui.number_input(&mut session.modbus_build.quantity, 0..=1)
                         .w(50)
                         .no_steppers()
-                        .tooltip("0 = OFF，1 = ON");
+                        .tooltip("0 = OFF, 1 = ON");
                 }
                 6 => {
-                    ui.text("写入值").text_sm().muted();
+                    ui.text(tr("写入值", "Write Value")).text_sm().muted();
                     ui.number_input(&mut session.modbus_build.quantity, 0..=65535)
                         .w(78)
                         .no_steppers();
                 }
                 0x0F => {
                     ui.text_input(&mut session.modbus_build.values_text)
-                        .placeholder("线圈值 1/0，逗号分隔，如 1,0,1,1")
+                        .placeholder(tr(
+                            "线圈值 1/0，逗号分隔，如 1,0,1,1",
+                            "Coil values 1/0, comma-separated, e.g. 1,0,1,1",
+                        ))
                         .w(210)
                         .mono();
                 }
                 0x10 => {
                     ui.text_input(&mut session.modbus_build.values_text)
-                        .placeholder("写入值，逗号分隔，如 0x0001, 2")
+                        .placeholder(tr(
+                            "写入值，逗号分隔，如 0x0001, 2",
+                            "Write values, comma-separated, e.g. 0x0001, 2",
+                        ))
                         .w(210)
                         .mono();
                 }
                 1 | 2 => {
-                    ui.text("数量").text_sm().muted();
+                    ui.text(tr("数量", "Count")).text_sm().muted();
                     ui.number_input(&mut session.modbus_build.quantity, 1..=2000)
                         .w(70)
                         .no_steppers();
                 }
                 _ => {
-                    ui.text("数量").text_sm().muted();
+                    ui.text(tr("数量", "Count")).text_sm().muted();
                     ui.number_input(&mut session.modbus_build.quantity, 1..=125)
                         .w(64)
                         .no_steppers();
                 }
             }
-            if ui.button("生成并填入").small().clicked() {
+            if ui.button(tr("生成并填入", "Build & Fill")).small().clicked() {
                 match session.modbus_build.build() {
                     Ok(bytes) => {
                         session.send_text = format_hex_inline(&bytes);
@@ -602,8 +689,8 @@ pub(crate) fn modbus_ui(ui: &mut Ui<'_>, session: &mut Session) {
             }
             ui.vertical_separator();
             if ui
-                .checkbox(&mut session.modbus_poll, "循环读取")
-                .tooltip("按当前组帧内容定时发送请求")
+                .checkbox(&mut session.modbus_poll, tr("循环读取", "Poll"))
+                .tooltip(tr("按当前组帧内容定时发送请求", "Send the built request periodically"))
                 .changed()
             {
                 if session.modbus_poll {
@@ -617,7 +704,7 @@ pub(crate) fn modbus_ui(ui: &mut Ui<'_>, session: &mut Session) {
                     .number_input(&mut session.modbus_poll_ms, 50..=600_000)
                     .step(50)
                     .w(78)
-                    .tooltip("循环读取间隔（毫秒）")
+                    .tooltip(tr("循环读取间隔（毫秒）", "Poll interval (ms)"))
                     .changed()
                 {
                     session.reset_modbus_poll();
@@ -626,8 +713,11 @@ pub(crate) fn modbus_ui(ui: &mut Ui<'_>, session: &mut Session) {
             }
             ui.vertical_separator();
             if ui
-                .checkbox(&mut session.modbus_slave, "从站模拟")
-                .tooltip("启用后自动解析 Modbus 请求并按从站数据回复匹配地址的请求")
+                .checkbox(&mut session.modbus_slave, tr("从站模拟", "Slave Sim"))
+                .tooltip(tr(
+                    "启用后自动解析 Modbus 请求并按从站数据回复匹配地址的请求",
+                    "Parse Modbus requests and reply to matching addresses using slave data",
+                ))
                 .changed()
             {
                 if session.modbus_slave {
@@ -637,9 +727,9 @@ pub(crate) fn modbus_ui(ui: &mut Ui<'_>, session: &mut Session) {
                 session.reset_modbus_slave();
             }
             if ui
-                .button("从站数据")
+                .button(tr("从站数据", "Slave Data"))
                 .small()
-                .tooltip("设置从机地址与线圈/寄存器数据")
+                .tooltip(tr("设置从机地址与线圈/寄存器数据", "Set slave address and coil/register data"))
                 .clicked()
             {
                 ui.open_dialog("modbus_slave");

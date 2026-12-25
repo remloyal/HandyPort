@@ -1,6 +1,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod app;
+mod i18n;
 mod modbus;
 mod notify;
 mod script;
@@ -17,12 +18,14 @@ mod waveform;
 
 fn main() {
     let config = storage::Config::load();
+    let en = config.language == "en";
+    i18n::set_language(if en { i18n::Language::En } else { i18n::Language::Zh });
     let appearance = match config.appearance.as_str() {
         "light" => cpui::Appearance::Light,
         "system" => cpui::Appearance::System,
         _ => cpui::Appearance::Dark,
     };
-    let options = cpui::Options::new("串口助手")
+    let options = cpui::Options::new(if en { "Serial Port Assistant" } else { "串口助手" })
         .size(1240, 820)
         .min_size(900, 600)
         .appearance(appearance);

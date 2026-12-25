@@ -2,21 +2,26 @@ use chrono::Local;
 use cpui::{FileDialog, Ui};
 
 use crate::app::{
-    ACCENT_PRESETS, App, apply_windows_titlebar, appearance_from_choice, target_dark,
+    ACCENT_PRESETS, App, accent_label, apply_windows_titlebar, appearance_from_choice, target_dark,
 };
+use crate::i18n::{Language, set_language, tr};
 use crate::session::{
     DEFAULT_TIME_FORMAT, TIME_FORMAT_PRESETS, format_timestamp, is_valid_time_format,
 };
 
-const TABS: [&str; 4] = ["外观", "上传", "数据", "快捷键"];
-
 pub(crate) fn settings_ui(ui: &mut Ui<'_>, app: &mut App) {
     let mut save = false;
-    ui.dialog("settings").title("设置").children(|ui| {
+    let tabs = [
+        tr("外观", "Appearance"),
+        tr("上传", "Upload"),
+        tr("数据", "Data"),
+        tr("快捷键", "Shortcuts"),
+    ];
+    ui.dialog("settings").title(tr("设置", "Settings")).children(|ui| {
         let mut submitted = false;
         ui.row().w_fill().gap(12.0).items_start().children(|ui| {
             ui.column().w(92.0).gap(4.0).children(|ui| {
-                for (index, label) in TABS.iter().enumerate() {
+                for (index, label) in tabs.iter().enumerate() {
                     let selected = app.settings_tab == index as u8;
                     if ui
                         .button(*label)
@@ -42,10 +47,10 @@ pub(crate) fn settings_ui(ui: &mut Ui<'_>, app: &mut App) {
             .gap(8.0)
             .justify_end()
             .children(|ui| {
-                if ui.button("关闭").clicked() {
+                if ui.button(tr("关闭", "Close")).clicked() {
                     ui.close_dialog("settings");
                 }
-                if ui.button("保存").primary().clicked() {
+                if ui.button(tr("保存", "Save")).primary().clicked() {
                     save = true;
                     ui.close_dialog("settings");
                 }
@@ -63,8 +68,12 @@ pub(crate) fn settings_ui(ui: &mut Ui<'_>, app: &mut App) {
 
 fn appearance_tab(ui: &mut Ui<'_>, app: &mut App) {
     let danger = ui.theme().danger;
-    ui.text("外观").text_sm().muted();
-    let themes = [(0u8, "深色"), (1, "浅色"), (2, "跟随系统")];
+    ui.text(tr("外观", "Appearance")).text_sm().muted();
+    let themes = [
+        (0u8, tr("深色", "Dark")),
+        (1, tr("浅色", "Light")),
+        (2, tr("跟随系统", "System")),
+    ];
     if ui
         .select(&mut app.appearance_choice, &themes)
         .w(120)
@@ -83,15 +92,27 @@ fn appearance_tab(ui: &mut Ui<'_>, app: &mut App) {
         .items_center()
         .flex_wrap()
         .children(|ui| {
-            ui.text("主题配色").text_sm().muted();
+            ui.text(tr("语言", "Language")).text_sm().muted();
+            let mut lang_idx = u8::from(app.language == "en");
+            let lang_opts = [(0u8, "简体中文"), (1, "English")];
+            if ui.select(&mut lang_idx, &lang_opts).w(120).changed() {
+                app.language = if lang_idx == 1 { "en" } else { "zh" }.to_string();
+                set_language(if lang_idx == 1 {
+                    Language::En
+                } else {
+                    Language::Zh
+                });
+                app.persist_config();
+            }
+            ui.text(tr("主题配色", "Accent")).text_sm().muted();
             let mut accent_idx = ACCENT_PRESETS
                 .iter()
-                .position(|(key, _, _)| *key == app.theme_accent)
+                .position(|(key, _)| *key == app.theme_accent)
                 .unwrap_or(0) as u8;
             let accent_opts: Vec<(u8, String)> = ACCENT_PRESETS
                 .iter()
                 .enumerate()
-                .map(|(index, (_, label, _))| (index as u8, (*label).to_string()))
+                .map(|(index, (key, _))| (index as u8, accent_label(key).to_string()))
                 .collect();
             if ui.select(&mut accent_idx, &accent_opts).w(96).changed() {
                 app.theme_accent = ACCENT_PRESETS[accent_idx as usize].0.to_string();
@@ -101,7 +122,7 @@ fn appearance_tab(ui: &mut Ui<'_>, app: &mut App) {
                 app.persist_config();
             }
         });
-    ui.text("时间戳格式").text_sm().muted();
+    ui.text(tr("时间戳格式", "Timestamp Format")).text_sm().muted();
     let mut preset = TIME_FORMAT_PRESETS
         .iter()
         .position(|(_, format)| *format == app.time_format)
@@ -112,7 +133,7 @@ fn appearance_tab(ui: &mut Ui<'_>, app: &mut App) {
         .enumerate()
         .map(|(index, (label, _))| (index as u8, (*label).to_string()))
         .collect();
-    preset_options.push((TIME_FORMAT_PRESETS.len() as u8, "自定义".to_string()));
+    preset_options.push((TIME_FORMAT_PRESETS.len() as u8, tr("自定义", "Custom").to_string()));
     if ui.select(&mut preset, &preset_options).w(230).changed() {
         if let Some((_, format)) = TIME_FORMAT_PRESETS.get(preset as usize) {
             app.time_format = (*format).to_string();
@@ -133,30 +154,38 @@ fn appearance_tab(ui: &mut Ui<'_>, app: &mut App) {
     }
     if is_valid_time_format(&app.time_format) {
         ui.text(format!(
-            "示例: {}",
+            "{}: {}",
+            tr("示例", "Example"),
             format_timestamp(Local::now().timestamp_millis(), &app.time_format)
         ))
         .text_sm()
         .muted();
     } else {
-        ui.text("格式无效：请使用 chrono 时间格式，如 %Y-%m-%d %H:%M:%S%.3f")
+        ui.text(tr(
+            "格式无效：请使用 chrono 时间格式，如 %Y-%m-%d %H:%M:%S%.3f",
+            "Invalid format: use a chrono format, e.g. %Y-%m-%d %H:%M:%S%.3f",
+        ))
             .text_sm()
             .text_color(danger);
     }
 }
 
 fn upload_tab(ui: &mut Ui<'_>, app: &mut App) -> bool {
-    ui.text("上传接口").text_sm().muted();
+    ui.text(tr("上传接口", "Upload Endpoint")).text_sm().muted();
     let submitted = ui
         .text_input(&mut app.upload_url)
         .mono()
         .w_fill()
-        .placeholder("https://example.com/api/upload（留空则使用局域网链接）")
+        .placeholder(tr(
+            "https://example.com/api/upload（留空则使用局域网链接）",
+            "https://example.com/api/upload (leave empty to use LAN link)",
+        ))
         .autofocus()
         .submitted();
-    ui.text(
+    ui.text(tr(
         "配置接口后，“一键上传”会用 POST multipart/form-data 上传当前日志（字段名 file，文件名 serial_log.txt）；留空则生成局域网链接。",
-    )
+        "When configured, Upload sends the current log via POST multipart/form-data (field name file, filename serial_log.txt); leave empty to generate a LAN link.",
+    ))
     .text_sm()
     .muted();
     submitted
@@ -164,23 +193,32 @@ fn upload_tab(ui: &mut Ui<'_>, app: &mut App) -> bool {
 
 fn data_tab(ui: &mut Ui<'_>, app: &mut App) {
     ui.text(format!(
-        "发送历史：{} 条（所有会话共享，已保存到本地）",
-        app.send_history.entries().len()
+        "{}: {} ({})",
+        tr("发送历史", "Send history"),
+        app.send_history.entries().len(),
+        tr("所有会话共享，已保存到本地", "shared across sessions, saved locally"),
     ))
     .text_sm()
     .muted();
-    if ui.button("清空发送历史").small().clicked() {
+    if ui
+        .button(tr("清空发送历史", "Clear Send History"))
+        .small()
+        .clicked()
+    {
         app.send_history.clear();
     }
     ui.separator();
     let dir = crate::storage::data_dir();
-    ui.text(format!("数据目录: {}", dir.display()))
+    ui.text(format!("{}: {}", tr("数据目录", "Data directory"), dir.display()))
         .text_sm()
         .muted();
     if ui
-        .button("打开数据目录")
+        .button(tr("打开数据目录", "Open Data Directory"))
         .small()
-        .tooltip("在文件资源管理器中打开配置与日志所在目录")
+        .tooltip(tr(
+            "在文件资源管理器中打开配置与日志所在目录",
+            "Open the config and log directory in File Explorer",
+        ))
         .clicked()
     {
         let _ = std::fs::create_dir_all(&dir);
@@ -194,48 +232,69 @@ fn data_tab(ui: &mut Ui<'_>, app: &mut App) {
         }
     }
     ui.separator();
-    ui.text("配置备份").text_sm().muted();
-    ui.text("导出/导入包含外观、主题、上传接口、全部会话配置与快捷命令的 JSON 文件")
-        .text_sm()
-        .muted();
+    ui.text(tr("配置备份", "Config Backup")).text_sm().muted();
+    ui.text(tr(
+        "导出/导入包含外观、主题、上传接口、全部会话配置与快捷命令的 JSON 文件",
+        "Export/import a JSON file with appearance, accent, upload endpoint, all session configs and quick commands",
+    ))
+    .text_sm()
+    .muted();
     ui.row().w_fill().gap(8.0).children(|ui| {
         if ui
-            .button("导出配置")
+            .button(tr("导出配置", "Export Config"))
             .small()
-            .tooltip("把全部配置导出为 JSON 文件")
+            .tooltip(tr("把全部配置导出为 JSON 文件", "Export all config to a JSON file"))
             .clicked()
         {
             app.pending_export_config = true;
             ui.show_file_dialog(
                 "export_config",
                 FileDialog::save_file()
-                    .filter("JSON 文件", &["json"])
+                    .filter(tr("JSON 文件", "JSON files"), &["json"])
                     .file_name("serial_assistant_config.json"),
             );
         }
         if ui
-            .button("导入配置")
+            .button(tr("导入配置", "Import Config"))
             .small()
-            .tooltip("从 JSON 文件导入配置并覆盖当前配置")
+            .tooltip(tr(
+                "从 JSON 文件导入配置并覆盖当前配置",
+                "Import config from a JSON file and overwrite current config",
+            ))
             .clicked()
         {
             app.pending_import_config = true;
             ui.show_file_dialog(
                 "import_config",
-                FileDialog::open_file().filter("JSON 文件", &["json"]),
+                FileDialog::open_file().filter(tr("JSON 文件", "JSON files"), &["json"]),
             );
         }
     });
 }
 
 fn shortcuts_tab(ui: &mut Ui<'_>) {
-    ui.text("快捷键").text_sm().muted();
+    ui.text(tr("快捷键", "Shortcuts")).text_sm().muted();
     for line in [
-        "Ctrl+Q 打开/关闭当前串口    Ctrl+T 收起/展开发送栏",
-        "Alt+Q 全屏    Alt+T 窗口置顶    Alt+W 滚屏/固定",
-        "Alt+E HEX↔文本    Alt+D 时间戳↔时间",
-        "F2 格式化 JSON    F3 合并为一行",
-        "Ctrl+A 全选日志    Ctrl+C 复制选中日志",
+        tr(
+            "Ctrl+Q 打开/关闭当前串口    Ctrl+T 收起/展开发送栏",
+            "Ctrl+Q Open/close port    Ctrl+T Collapse/expand send panel",
+        ),
+        tr(
+            "Alt+Q 全屏    Alt+T 窗口置顶    Alt+W 滚屏/固定",
+            "Alt+Q Fullscreen    Alt+T Always on top    Alt+W Auto-scroll/hold",
+        ),
+        tr(
+            "Alt+E HEX↔文本    Alt+D 时间戳↔时间",
+            "Alt+E HEX↔text    Alt+D Timestamp↔time",
+        ),
+        tr(
+            "F2 格式化 JSON    F3 合并为一行",
+            "F2 Format JSON    F3 Merge into one line",
+        ),
+        tr(
+            "Ctrl+A 全选日志    Ctrl+C 复制选中日志",
+            "Ctrl+A Select all log    Ctrl+C Copy selected log",
+        ),
     ] {
         ui.text(line).text_sm().muted();
     }

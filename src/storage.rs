@@ -211,6 +211,8 @@ pub struct Config {
     pub theme_accent: String,
     /// 窗口是否始终置顶。
     pub always_on_top: bool,
+    /// 界面语言：zh / en。
+    pub language: String,
 }
 
 /// 配置备份文件：外观/上传设置、全部会话配置与快捷命令。
@@ -229,6 +231,7 @@ impl Default for Config {
             timestamp_format: "%Y-%m-%d %H:%M:%S%.3f".to_string(),
             theme_accent: "default".to_string(),
             always_on_top: false,
+            language: "zh".to_string(),
         }
     }
 }
@@ -254,6 +257,11 @@ impl Config {
                     config.theme_accent = value.trim().to_string();
                 } else if let Some(value) = line.strip_prefix("always_on_top=") {
                     config.always_on_top = value.trim() == "1" || value.trim() == "true";
+                } else if let Some(value) = line.strip_prefix("language=") {
+                    let value = value.trim();
+                    if matches!(value, "zh" | "en") {
+                        config.language = value.to_string();
+                    }
                 }
             }
         }
@@ -268,12 +276,13 @@ impl Config {
         fs::write(
             path,
             format!(
-                "upload_url={}\nappearance={}\ntimestamp_format={}\ntheme_accent={}\nalways_on_top={}\n",
+                "upload_url={}\nappearance={}\ntimestamp_format={}\ntheme_accent={}\nalways_on_top={}\nlanguage={}\n",
                 self.upload_url.trim(),
                 self.appearance,
                 self.timestamp_format.trim(),
                 self.theme_accent.trim(),
-                u8::from(self.always_on_top)
+                u8::from(self.always_on_top),
+                self.language.trim()
             ),
         )
         .map_err(|e| e.to_string())
@@ -380,6 +389,7 @@ mod tests {
         assert_eq!(config.timestamp_format, "%Y-%m-%d %H:%M:%S%.3f");
         assert_eq!(config.theme_accent, "default");
         assert!(!config.always_on_top);
+        assert_eq!(config.language, "zh");
     }
 
     #[test]
@@ -398,6 +408,7 @@ mod tests {
                 timestamp_format: "%H:%M:%S".to_string(),
                 theme_accent: "blue".to_string(),
                 always_on_top: true,
+                language: "en".to_string(),
             },
             state: AppState {
                 sessions: vec![saved, SessionState::default()],
@@ -412,6 +423,7 @@ mod tests {
         assert_eq!(back.config.timestamp_format, "%H:%M:%S");
         assert_eq!(back.config.theme_accent, "blue");
         assert!(back.config.always_on_top);
+        assert_eq!(back.config.language, "en");
         assert_eq!(back.state.sessions.len(), 2);
         assert_eq!(back.state.sessions[0].title, "测试会话");
         assert_eq!(back.state.sessions[0].batch_text, "AT\r\n");

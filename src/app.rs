@@ -8,6 +8,7 @@ use cpui::{Appearance, Key, Shortcut, Ui};
 use crate::session::{
     DEFAULT_TIME_FORMAT, EntryKind, Kind, Protocol, Session, Status, VizMode, is_valid_time_format,
 };
+use crate::i18n::{self, Language, tr};
 use crate::share::LogShare;
 use crate::storage::{
     AppState, Config, ConfigBundle, SendHistory, load_commands, load_state, save_commands,
@@ -77,6 +78,7 @@ pub struct App {
     pub(crate) appearance_choice: u8,
     pub(crate) theme_accent: String,
     pub(crate) always_on_top: bool,
+    pub(crate) language: String,
     pub(crate) settings_tab: u8,
     pub(crate) time_format: String,
     commands: Vec<(String, String)>,
@@ -109,16 +111,29 @@ fn appearance_name(choice: u8) -> &'static str {
 }
 
 /// 当前选择应使用的深色/浅色（跟随系统时读取 Windows 个性化设置）。
-pub(crate) const ACCENT_PRESETS: [(&str, &str, u32); 8] = [
-    ("default", "默认", 0),
-    ("blue", "蓝色", 0x3b82f6),
-    ("green", "绿色", 0x16a34a),
-    ("purple", "紫色", 0x7c3aed),
-    ("orange", "橙色", 0xf97316),
-    ("cyan", "青色", 0x0891b2),
-    ("rose", "玫红", 0xe11d48),
-    ("indigo", "靛蓝", 0x4f46e5),
+pub(crate) const ACCENT_PRESETS: [(&str, u32); 8] = [
+    ("default", 0),
+    ("blue", 0x3b82f6),
+    ("green", 0x16a34a),
+    ("purple", 0x7c3aed),
+    ("orange", 0xf97316),
+    ("cyan", 0x0891b2),
+    ("rose", 0xe11d48),
+    ("indigo", 0x4f46e5),
 ];
+
+pub(crate) fn accent_label(key: &str) -> &'static str {
+    match key {
+        "blue" => tr("蓝色", "Blue"),
+        "green" => tr("绿色", "Green"),
+        "purple" => tr("紫色", "Purple"),
+        "orange" => tr("橙色", "Orange"),
+        "cyan" => tr("青色", "Cyan"),
+        "rose" => tr("玫红", "Rose"),
+        "indigo" => tr("靛蓝", "Indigo"),
+        _ => tr("默认", "Default"),
+    }
+}
 
 fn styled_theme(dark: bool, accent: &str) -> cpui::Theme {
     let mut theme = if dark {
@@ -126,9 +141,9 @@ fn styled_theme(dark: bool, accent: &str) -> cpui::Theme {
     } else {
         cpui::Theme::light()
     };
-    if let Some((_, _, hex)) = ACCENT_PRESETS
+    if let Some((_, hex)) = ACCENT_PRESETS
         .iter()
-        .find(|(key, _, hex)| *key == accent && *hex != 0)
+        .find(|(key, hex)| *key == accent && *hex != 0)
     {
         let accent = cpui::Color::hex(*hex);
         theme = theme.with_accent(accent);
@@ -325,6 +340,8 @@ impl Default for App {
         } else {
             DEFAULT_TIME_FORMAT.to_string()
         };
+        let language = if config.language == "en" { "en" } else { "zh" }.to_string();
+        i18n::set_language(if language == "en" { Language::En } else { Language::Zh });
         let mut app = Self {
             sessions: Vec::new(),
             active: 1,
@@ -353,6 +370,7 @@ impl Default for App {
             appearance_choice,
             theme_accent: config.theme_accent,
             always_on_top: config.always_on_top,
+            language,
             settings_tab: 0,
             time_format,
             commands: load_commands(),
@@ -379,7 +397,7 @@ impl Default for App {
             let active_index = state.active_index.min(count.saturating_sub(1));
             app.active = app.sessions[active_index].id;
         } else {
-            let mut first = Session::new(1, "会话 1".to_string());
+            let mut first = Session::new(1, tr("会话 1", "Session 1").to_string());
             first.time_format = app.time_format.clone();
             app.sessions.push(first);
             app.next_seq = 2;
@@ -413,7 +431,7 @@ impl App {
     fn add_session(&mut self) {
         let id = self.next_seq;
         self.next_seq += 1;
-        let mut session = Session::new(id, format!("会话 {id}"));
+        let mut session = Session::new(id, format!("{} {id}", tr("会话", "Session")));
         session.time_format = self.effective_time_format();
         self.sessions.push(session);
         self.active = id;
@@ -451,6 +469,7 @@ impl App {
             timestamp_format: self.effective_time_format(),
             theme_accent: self.theme_accent.clone(),
             always_on_top: self.always_on_top,
+            language: self.language.clone(),
         }
     }
 
@@ -466,7 +485,7 @@ impl App {
         if self.sessions.len() == 1 {
             let new_id = self.next_seq;
             self.next_seq += 1;
-            self.sessions[0] = Session::new(new_id, format!("会话 {new_id}"));
+            self.sessions[0] = Session::new(new_id, format!("{} {new_id}", tr("会话", "Session")));
             self.active = new_id;
         } else {
             self.sessions.remove(pos);
@@ -488,7 +507,7 @@ impl App {
         let mut session = Session::new(new_id, state.title.clone());
         session.time_format = self.effective_time_format();
         session.apply_state(&state);
-        session.title = format!("{} 副本", state.title);
+        session.title = format!("{} {}", state.title, tr("副本", "Copy"));
         session.custom_title = true;
         self.sessions.push(session);
         self.active = new_id;
@@ -507,9 +526,11 @@ impl App {
             .gap(6.0)
             .children(|ui| {
                 ui.row().w_fill().gap(6.0).items_center().children(|ui| {
-                    ui.text("串口助手").font_semibold().text_size(15.0);
+                    ui.text(tr("串口助手", "Serial Assistant"))
+                        .font_semibold()
+                        .text_size(15.0);
                     ui.spacer();
-                    if ui.button("+").small().tooltip("新建会话").clicked() {
+                    if ui.button("+").small().tooltip(tr("新建会话", "New session")).clicked() {
                         self.add_session();
                     }
                 });
@@ -544,7 +565,13 @@ impl App {
                                     .text_color(title_color)
                                     .w_fill()
                                     .truncate();
-                                if ui.button("×").small().ghost().tooltip("关闭会话").clicked() {
+                                if ui
+                                    .button("×")
+                                    .small()
+                                    .ghost()
+                                    .tooltip(tr("关闭会话", "Close session"))
+                                    .clicked()
+                                {
                                     close_id = Some(id);
                                 }
                             });
@@ -563,17 +590,29 @@ impl App {
                 ui.row().w_fill().gap(6.0).children(|ui| {
                     let topmost = self.always_on_top;
                     if ui
-                        .button(if topmost { "取消置顶" } else { "置顶" })
+                        .button(if topmost {
+                            tr("取消置顶", "Unpin")
+                        } else {
+                            tr("置顶", "Pin")
+                        })
                         .small()
                         .w_fill()
                         .when(topmost, |button| button.primary())
-                        .tooltip("Alt+T：窗口始终保持在最前")
+                        .tooltip(tr(
+                            "Alt+T：窗口始终保持在最前",
+                            "Alt+T: keep window always on top",
+                        ))
                         .clicked()
                     {
                         self.always_on_top = !self.always_on_top;
                         self.persist_config();
                     }
-                    if ui.button("设置").small().w_fill().clicked() {
+                    if ui
+                        .button(tr("设置", "Settings"))
+                        .small()
+                        .w_fill()
+                        .clicked()
+                    {
                         ui.open_dialog("settings");
                     }
                 });
@@ -601,7 +640,7 @@ impl App {
                         {
                             Some(entry) => session.open_hid(entry, &wake),
                             None => {
-                                let message = "请选择 HID 设备".to_string();
+                                let message = tr("请选择 HID 设备", "Please select a HID device").to_string();
                                 session.last_error = Some(message.clone());
                                 session.toast = Some(message.clone());
                                 session.status = Status::Error(message.clone());
@@ -660,21 +699,26 @@ impl App {
 
     fn commands_dialog_ui(&mut self, ui: &mut Ui<'_>) {
         let mut save = false;
-        ui.dialog("commands").title("编辑快捷命令").children(|ui| {
-            ui.text("点击快捷命令按钮会把内容填入发送框并发送（受当前 HEX 发送 / 行尾设置影响）")
-                .text_sm()
-                .muted();
+        ui.dialog("commands")
+            .title(tr("编辑快捷命令", "Edit Quick Commands"))
+            .children(|ui| {
+            ui.text(tr(
+                "点击快捷命令按钮会把内容填入发送框并发送（受当前 HEX 发送 / 行尾设置影响）",
+                "Clicking a quick command fills the send box and sends it (subject to current HEX / line ending settings)",
+            ))
+            .text_sm()
+            .muted();
             let mut remove: Option<usize> = None;
             for index in 0..self.commands.len() {
                 ui.row().w_fill().gap(6.0).items_center().children(|ui| {
                     ui.text_input(&mut self.commands[index].0)
                         .w(96)
-                        .placeholder("名称");
+                        .placeholder(tr("名称", "Name"));
                     ui.text_input(&mut self.commands[index].1)
                         .w(260)
                         .mono()
-                        .placeholder("发送内容");
-                    if ui.button("删除").small().clicked() {
+                        .placeholder(tr("发送内容", "Payload"));
+                    if ui.button(tr("删除", "Delete")).small().clicked() {
                         remove = Some(index);
                     }
                 });
@@ -683,15 +727,21 @@ impl App {
                 self.commands.remove(index);
             }
             ui.row().w_fill().gap(8.0).items_center().children(|ui| {
-                if ui.button("+ 添加命令").small().clicked() {
-                    self.commands
-                        .push((format!("命令{}", self.commands.len() + 1), String::new()));
+                if ui
+                    .button(tr("+ 添加命令", "+ Add Command"))
+                    .small()
+                    .clicked()
+                {
+                    self.commands.push((
+                        format!("{}{}", tr("命令", "Command "), self.commands.len() + 1),
+                        String::new(),
+                    ));
                 }
                 ui.spacer();
-                if ui.button("关闭").clicked() {
+                if ui.button(tr("关闭", "Close")).clicked() {
                     ui.close_dialog("commands");
                 }
-                if ui.button("保存").primary().clicked() {
+                if ui.button(tr("保存", "Save")).primary().clicked() {
                     save = true;
                     ui.close_dialog("commands");
                 }
@@ -728,10 +778,10 @@ impl App {
         ui.row().w_fill().gap(8.0).items_center().children(|ui| {
             ui.text(&session.title).font_semibold().text_size(16.0);
             if ui
-                .button("重命名")
+                .button(tr("重命名", "Rename"))
                 .small()
                 .ghost()
-                .tooltip("重命名当前会话")
+                .tooltip(tr("重命名当前会话", "Rename current session"))
                 .clicked()
             {
                 *rename_target = Some(session.id);
@@ -739,18 +789,21 @@ impl App {
                 ui.open_dialog("rename_session");
             }
             if ui
-                .button("复制")
+                .button(tr("复制", "Duplicate"))
                 .small()
                 .ghost()
-                .tooltip("复制当前会话配置")
+                .tooltip(tr("复制当前会话配置", "Duplicate current session config"))
                 .clicked()
             {
                 *duplicate_requested = Some(session.id);
             }
             let (status_text, status_color) = match &session.status {
-                Status::Closed => ("未连接".to_string(), theme.danger),
-                Status::Open(_) => ("已连接".to_string(), theme.success),
-                Status::Error(message) => (format!("错误: {message}"), theme.danger),
+                Status::Closed => (tr("未连接", "Disconnected").to_string(), theme.danger),
+                Status::Open(_) => (tr("已连接", "Connected").to_string(), theme.success),
+                Status::Error(message) => (
+                    format!("{}: {message}", tr("错误", "Error")),
+                    theme.danger,
+                ),
             };
             ui.text(status_text)
                 .text_sm()
@@ -766,11 +819,11 @@ impl App {
         // 日志 / 可视化视图切换标签（图表独占主内容区，显示面积更大）
         let previous_viz = session.viz;
         let viz_tabs = [
-            (VizMode::Off, "日志"),
-            (VizMode::Curve, "曲线绘图器"),
-            (VizMode::Values, "数值显示"),
-            (VizMode::Spectrum, "频谱图"),
-            (VizMode::Image, "图像调试"),
+            (VizMode::Off, tr("日志", "Log")),
+            (VizMode::Curve, tr("曲线绘图器", "Curve Plotter")),
+            (VizMode::Values, tr("数值显示", "Values")),
+            (VizMode::Spectrum, tr("频谱图", "Spectrum")),
+            (VizMode::Image, tr("图像调试", "Image Debug")),
         ];
         if ui
             .tabs(&mut session.viz, &viz_tabs)
@@ -807,9 +860,15 @@ impl App {
         }
         if *send_collapsed {
             ui.row().w_fill().gap(8.0).items_center().children(|ui| {
-                ui.text("发送栏已收起（Ctrl+T 展开）").text_sm().muted();
+                ui.text(tr("发送栏已收起（Ctrl+T 展开）", "Send panel collapsed (Ctrl+T to expand)"))
+                    .text_sm()
+                    .muted();
                 ui.spacer();
-                if ui.button("展开发送栏").small().clicked() {
+                if ui
+                    .button(tr("展开发送栏", "Expand Send Panel"))
+                    .small()
+                    .clicked()
+                {
                     *send_collapsed = false;
                 }
             });
@@ -899,7 +958,7 @@ impl cpui::App for App {
             let hid_devices = self.hid.devices.clone();
             if let Some(session) = self.sessions.get_mut(index) {
                 session.reconnect_at = None;
-                session.push_note("尝试自动重连…", EntryKind::Note);
+                session.push_note(tr("尝试自动重连…", "Reconnecting…"), EntryKind::Note);
                 match session.kind {
                     Kind::Com => session.open_com(&wake),
                     Kind::Hid => match hid_devices
@@ -908,7 +967,10 @@ impl cpui::App for App {
                     {
                         Some(entry) => session.open_hid(entry, &wake),
                         None => {
-                            session.push_note("自动重连失败：未找到 HID 设备", EntryKind::Error);
+                            session.push_note(
+                                tr("自动重连失败：未找到 HID 设备", "Reconnect failed: HID device not found"),
+                                EntryKind::Error,
+                            );
                         }
                     },
                 }
@@ -929,13 +991,24 @@ impl cpui::App for App {
                     match session.save_log(&path) {
                         Ok(count) => {
                             session.push_note(
-                                format!("日志已保存: {}（{count} 行）", path.display()),
+                                format!(
+                                    "{} {} ({} {})",
+                                    tr("日志已保存:", "Log saved:"),
+                                    path.display(),
+                                    count,
+                                    tr("行", "lines")
+                                ),
                                 EntryKind::Note,
                             );
-                            session.toast = Some(format!("日志已保存（{count} 行）"));
+                            session.toast = Some(format!(
+                                "{} ({} {})",
+                                tr("日志已保存", "Log saved"),
+                                count,
+                                tr("行", "lines")
+                            ));
                         }
                         Err(e) => {
-                            let message = format!("保存日志失败: {e}");
+                            let message = format!("{}: {e}", tr("保存日志失败", "Failed to save log"));
                             session.push_note(message.clone(), EntryKind::Error);
                             session.toast = Some(message);
                         }
@@ -954,13 +1027,25 @@ impl cpui::App for App {
                     match session.save_log_html(&path) {
                         Ok(count) => {
                             session.push_note(
-                                format!("日志已导出 HTML: {}（{count} 行）", path.display()),
+                                format!(
+                                    "{} {} ({} {})",
+                                    tr("日志已导出 HTML:", "Log exported as HTML:"),
+                                    path.display(),
+                                    count,
+                                    tr("行", "lines")
+                                ),
                                 EntryKind::Note,
                             );
-                            session.toast = Some(format!("HTML 日志已导出（{count} 行）"));
+                            session.toast = Some(format!(
+                                "{} ({} {})",
+                                tr("HTML 日志已导出", "HTML log exported"),
+                                count,
+                                tr("行", "lines")
+                            ));
                         }
                         Err(e) => {
-                            let message = format!("导出 HTML 日志失败: {e}");
+                            let message =
+                                format!("{}: {e}", tr("导出 HTML 日志失败", "Failed to export HTML log"));
                             session.push_note(message.clone(), EntryKind::Error);
                             session.toast = Some(message);
                         }
@@ -979,13 +1064,25 @@ impl cpui::App for App {
                     match session.save_log_csv(&path) {
                         Ok(count) => {
                             session.push_note(
-                                format!("日志已导出 CSV: {}（{count} 行）", path.display()),
+                                format!(
+                                    "{} {} ({} {})",
+                                    tr("日志已导出 CSV:", "Log exported as CSV:"),
+                                    path.display(),
+                                    count,
+                                    tr("行", "lines")
+                                ),
                                 EntryKind::Note,
                             );
-                            session.toast = Some(format!("日志 CSV 已导出（{count} 行）"));
+                            session.toast = Some(format!(
+                                "{} ({} {})",
+                                tr("日志 CSV 已导出", "Log CSV exported"),
+                                count,
+                                tr("行", "lines")
+                            ));
                         }
                         Err(e) => {
-                            let message = format!("导出日志 CSV 失败: {e}");
+                            let message =
+                                format!("{}: {e}", tr("导出日志 CSV 失败", "Failed to export log CSV"));
                             session.push_note(message.clone(), EntryKind::Error);
                             session.toast = Some(message);
                         }
@@ -1004,11 +1101,15 @@ impl cpui::App for App {
                     let name = path
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| "文件".to_string());
+                        .unwrap_or_else(|| tr("文件", "File").to_string());
                     match std::fs::read(&path) {
                         Ok(data) => match session.queue_file(&name, data) {
                             Ok(count) => {
-                                session.toast = Some(format!("开始发送 {name}（{count} 包）"));
+                                session.toast = Some(format!(
+                                    "{} {name} ({count} {})",
+                                    tr("开始发送", "Sending"),
+                                    tr("包", "packets")
+                                ));
                             }
                             Err(e) => {
                                 session.last_error = Some(e.clone());
@@ -1017,7 +1118,7 @@ impl cpui::App for App {
                             }
                         },
                         Err(e) => {
-                            let message = format!("读取文件失败: {e}");
+                            let message = format!("{}: {e}", tr("读取文件失败", "Failed to read file"));
                             session.last_error = Some(message.clone());
                             session.toast = Some(message.clone());
                             session.push_note(message, EntryKind::Error);
@@ -1038,13 +1139,13 @@ impl cpui::App for App {
                     match std::fs::write(&path, text.as_bytes()) {
                         Ok(()) => {
                             session.push_note(
-                                format!("曲线数据已导出: {}", path.display()),
+                                format!("{} {}", tr("曲线数据已导出:", "Curve data exported:"), path.display()),
                                 EntryKind::Note,
                             );
-                            session.toast = Some("曲线数据已导出 CSV".to_string());
+                            session.toast = Some(tr("曲线数据已导出 CSV", "Curve data exported as CSV").to_string());
                         }
                         Err(e) => {
-                            let message = format!("导出 CSV 失败: {e}");
+                            let message = format!("{}: {e}", tr("导出 CSV 失败", "Failed to export CSV"));
                             session.last_error = Some(message.clone());
                             session.toast = Some(message.clone());
                             session.push_note(message, EntryKind::Error);
@@ -1065,13 +1166,13 @@ impl cpui::App for App {
                     match std::fs::write(&path, text.as_bytes()) {
                         Ok(()) => {
                             session.push_note(
-                                format!("频谱数据已导出: {}", path.display()),
+                                format!("{} {}", tr("频谱数据已导出:", "Spectrum data exported:"), path.display()),
                                 EntryKind::Note,
                             );
-                            session.toast = Some("频谱数据已导出 CSV".to_string());
+                            session.toast = Some(tr("频谱数据已导出 CSV", "Spectrum data exported as CSV").to_string());
                         }
                         Err(e) => {
-                            let message = format!("导出频谱 CSV 失败: {e}");
+                            let message = format!("{}: {e}", tr("导出频谱 CSV 失败", "Failed to export spectrum CSV"));
                             session.last_error = Some(message.clone());
                             session.toast = Some(message.clone());
                             session.push_note(message, EntryKind::Error);
@@ -1091,10 +1192,10 @@ impl cpui::App for App {
                     match session.save_image_bmp(&path) {
                         Ok(()) => {
                             session.push_note(
-                                format!("图像已保存: {}", path.display()),
+                                format!("{} {}", tr("图像已保存:", "Image saved:"), path.display()),
                                 EntryKind::Note,
                             );
-                            session.toast = Some("图像已保存为 BMP".to_string());
+                            session.toast = Some(tr("图像已保存为 BMP", "Image saved as BMP").to_string());
                         }
                         Err(e) => {
                             session.last_error = Some(e.clone());
@@ -1122,10 +1223,10 @@ impl cpui::App for App {
                     .and_then(|text| std::fs::write(&path, text).map_err(|e| e.to_string()));
                 match result {
                     Ok(()) => {
-                        ui.toast("配置已导出");
+                        ui.toast(tr("配置已导出", "Config exported"));
                     }
                     Err(e) => {
-                        ui.toast(format!("导出配置失败: {e}"));
+                        ui.toast(format!("{}: {e}", tr("导出配置失败", "Failed to export config")));
                     }
                 }
             }
@@ -1157,6 +1258,12 @@ impl cpui::App for App {
                         };
                         self.theme_accent = config.theme_accent;
                         self.always_on_top = config.always_on_top;
+                        self.language = if config.language == "en" { "en" } else { "zh" }.to_string();
+                        i18n::set_language(if self.language == "en" {
+                            Language::En
+                        } else {
+                            Language::Zh
+                        });
                         self.time_format = if is_valid_time_format(&config.timestamp_format) {
                             config.timestamp_format.trim().to_string()
                         } else {
@@ -1165,7 +1272,8 @@ impl cpui::App for App {
                         let saved_sessions = bundle.state.sessions;
                         let mut new_sessions = Vec::with_capacity(saved_sessions.len().max(1));
                         if saved_sessions.is_empty() {
-                            let mut session = Session::new(1, "会话 1".to_string());
+                            let mut session =
+                                Session::new(1, tr("会话 1", "Session 1").to_string());
                             session.time_format = self.effective_time_format();
                             new_sessions.push(session);
                         } else {
@@ -1192,10 +1300,10 @@ impl cpui::App for App {
                         self.commands = bundle.commands;
                         let _ = save_commands(&self.commands);
                         self.flush_state();
-                        ui.toast("配置已导入");
+                        ui.toast(tr("配置已导入", "Config imported"));
                     }
                     Err(e) => {
-                        ui.toast(format!("导入配置失败: {e}"));
+                        ui.toast(format!("{}: {e}", tr("导入配置失败", "Failed to import config")));
                     }
                 }
             }
@@ -1214,15 +1322,23 @@ impl cpui::App for App {
                             let (total, rx) = session.import_log_text(&text);
                             session.push_note(
                                 format!(
-                                    "已导入日志 {}：{total} 条（RX {rx} 条，已重新解析）",
-                                    path.display()
+                                    "{} {}: {total} {} (RX {rx}, {})",
+                                    tr("已导入日志", "Imported log"),
+                                    path.display(),
+                                    tr("条", "entries"),
+                                    tr("已重新解析", "re-parsed")
                                 ),
                                 EntryKind::Note,
                             );
-                            session.toast = Some(format!("已导入 {total} 条日志"));
+                            session.toast = Some(format!(
+                                "{} {total} {}",
+                                tr("已导入", "Imported"),
+                                tr("条日志", "log entries")
+                            ));
                         }
                         Err(e) => {
-                            let message = format!("读取日志文件失败: {e}");
+                            let message =
+                                format!("{}: {e}", tr("读取日志文件失败", "Failed to read log file"));
                             session.last_error = Some(message.clone());
                             session.toast = Some(message.clone());
                             session.push_note(message, EntryKind::Error);
@@ -1266,7 +1382,11 @@ impl cpui::App for App {
                     let text = session.copy_selected_text();
                     if !text.is_empty() {
                         ui.copy_text(text.as_str());
-                        session.toast = Some(format!("已复制 {count} 行"));
+                        session.toast = Some(format!(
+                            "{} {count} {}",
+                            tr("已复制", "Copied"),
+                            tr("行", "lines")
+                        ));
                     }
                 }
             }

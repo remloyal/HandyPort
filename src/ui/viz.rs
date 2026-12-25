@@ -1,5 +1,6 @@
 use cpui::{Color, FileDialog, Font, Rect, Sizing, Theme, Ui};
 
+use crate::i18n::tr;
 use crate::session::{
     ImageFormat, Protocol, Session, curve_pan_by, curve_zoom_view, image_pixel_rgb,
 };
@@ -35,7 +36,7 @@ pub(crate) fn curve_series(session: &Session) -> Vec<(String, Vec<f32>)> {
         return Vec::new();
     }
     vec![(
-        "数值".to_string(),
+        tr("数值", "Value").to_string(),
         session.wave.samples().iter().copied().collect(),
     )]
 }
@@ -48,30 +49,38 @@ pub(crate) fn curve_ui(ui: &mut Ui<'_>, session: &mut Session, pending_export_cs
         .items_center()
         .flex_wrap()
         .children(|ui| {
-            ui.text("曲线绘图器").text_sm().muted();
+            ui.text(tr("曲线绘图器", "Curve Plotter")).text_sm().muted();
             if session.protocol == Protocol::Custom {
                 let text = if !session.channels.is_empty() {
-                    format!("多字段曲线 {} 条", session.channels.len())
+                    format!(
+                        "{} {} {}",
+                        tr("多字段曲线", "Multi-field curves:"),
+                        session.channels.len(),
+                        tr("条", "series")
+                    )
                 } else {
                     let field = if session.custom.plot_field.trim().is_empty() {
-                        "首个数值字段".to_string()
+                        tr("首个数值字段", "First numeric field").to_string()
                     } else {
                         session.custom.plot_field.trim().to_string()
                     };
-                    format!("取自自定义解析字段: {field}")
+                    format!("{}: {field}", tr("取自自定义解析字段", "From custom parsed field"))
                 };
                 ui.text(text).text_sm().muted();
             } else {
                 let presets = [
-                    (0u8, "所有数值"),
-                    (1, "电压 (V 后缀)"),
-                    (2, "电压 (关键字)"),
-                    (3, "自定义正则"),
+                    (0u8, tr("所有数值", "All numbers")),
+                    (1, tr("电压 (V 后缀)", "Voltage (V suffix)")),
+                    (2, tr("电压 (关键字)", "Voltage (keyword)")),
+                    (3, tr("自定义正则", "Custom regex")),
                 ];
                 if ui
                     .select(&mut session.wave_preset, &presets)
                     .w(150)
-                    .tooltip("从接收日志文本中提取数值的规则")
+                    .tooltip(tr(
+                        "从接收日志文本中提取数值的规则",
+                        "Rule for extracting numbers from received log text",
+                    ))
                     .changed()
                 {
                     let preset = session.wave_preset;
@@ -82,9 +91,12 @@ pub(crate) fn curve_ui(ui: &mut Ui<'_>, session: &mut Session, pending_export_cs
                         .text_input(&mut session.wave_pattern)
                         .mono()
                         .w(230)
-                        .placeholder("正则表达式，取第 1 个捕获组")
+                        .placeholder(tr(
+                            "正则表达式，取第 1 个捕获组",
+                            "Regex, uses capture group 1",
+                        ))
                         .submitted();
-                    let apply = ui.button("应用").small().clicked();
+                    let apply = ui.button(tr("应用", "Apply")).small().clicked();
                     if submitted || apply {
                         session.apply_wave_rule();
                     }
@@ -93,24 +105,27 @@ pub(crate) fn curve_ui(ui: &mut Ui<'_>, session: &mut Session, pending_export_cs
                     ui.text(err).text_sm().text_color(theme.danger);
                 }
             }
-            if ui.button("清空").small().clicked() {
+            if ui.button(tr("清空", "Clear")).small().clicked() {
                 session.clear_numeric_data();
             }
             if ui
-                .button("导出 CSV")
+                .button(tr("导出 CSV", "Export CSV"))
                 .small()
-                .tooltip("把当前曲线数据导出为 CSV 文件")
+                .tooltip(tr(
+                    "把当前曲线数据导出为 CSV 文件",
+                    "Export current curve data as a CSV file",
+                ))
                 .clicked()
             {
                 *pending_export_csv = Some(session.id);
                 ui.show_file_dialog(
                     "export_csv",
                     FileDialog::save_file()
-                        .filter("CSV 文件", &["csv"])
+                        .filter(tr("CSV 文件", "CSV files"), &["csv"])
                         .file_name("curve.csv"),
                 );
             }
-            if ui.button("重置视图").small().clicked() {
+            if ui.button(tr("重置视图", "Reset View")).small().clicked() {
                 session.curve_zoom = 1.0;
                 session.curve_pan = 0.0;
                 session.curve_drag_x = None;
@@ -121,13 +136,22 @@ pub(crate) fn curve_ui(ui: &mut Ui<'_>, session: &mut Session, pending_export_cs
                     .text_sm()
                     .mono();
             }
-            ui.text("滚轮缩放 · 拖动平移 · 双击重置").text_sm().muted();
+            ui.text(tr(
+                "滚轮缩放 · 拖动平移 · 双击重置",
+                "Scroll to zoom · Drag to pan · Double-click to reset",
+            ))
+            .text_sm()
+            .muted();
             if let Some((min, max)) = session.wave.range() {
                 ui.text(format!(
-                    "样本 {}  最新 {}  最小 {}  最大 {}",
+                    "{} {}  {} {}  {} {}  {} {}",
+                    tr("样本", "Samples"),
                     session.wave.len(),
+                    tr("最新", "Last"),
                     fmt_number(session.wave.last().unwrap_or(0.0)),
+                    tr("最小", "Min"),
                     fmt_number(min),
+                    tr("最大", "Max"),
                     fmt_number(max)
                 ))
                 .text_sm()
@@ -140,14 +164,18 @@ pub(crate) fn curve_ui(ui: &mut Ui<'_>, session: &mut Session, pending_export_cs
                     .max()
                     .unwrap_or(0);
                 ui.text(format!(
-                    "通道 {}  样本 {}",
+                    "{} {}  {} {}",
+                    tr("通道", "Channels"),
                     session.channels.len(),
+                    tr("样本", "Samples"),
                     max_samples
                 ))
                 .text_sm()
                 .mono();
             } else {
-                ui.text("等待数值样本…").text_sm().muted();
+                ui.text(tr("等待数值样本…", "Waiting for numeric samples…"))
+                    .text_sm()
+                    .muted();
             }
         });
 
@@ -202,7 +230,12 @@ pub(crate) fn curve_ui(ui: &mut Ui<'_>, session: &mut Session, pending_export_cs
             .max()
             .unwrap_or(0);
         if max_len < 2 {
-            p.text(font, (10.0, 10.0), "等待数值样本…", theme.muted_foreground);
+            p.text(
+                font,
+                (10.0, 10.0),
+                tr("等待数值样本…", "Waiting for numeric samples…"),
+                theme.muted_foreground,
+            );
             return;
         }
         for i in 1..4 {
@@ -299,7 +332,11 @@ pub(crate) fn curve_ui(ui: &mut Ui<'_>, session: &mut Session, pending_export_cs
                     let color = colors[series_index];
                     p.circle((x_of(sample as f32), y_of(value)), 2.5, 1.0, color);
                     let text = if line == 0 {
-                        format!("样本 #{sample}  {name}={}", fmt_number(value))
+                        format!(
+                            "{} #{sample}  {name}={}",
+                            tr("样本", "Sample"),
+                            fmt_number(value)
+                        )
                     } else {
                         format!("{name}={}", fmt_number(value))
                     };
@@ -359,12 +396,12 @@ pub(crate) fn values_ui(ui: &mut Ui<'_>, session: &mut Session) {
         cards = session.custom_last_fields.clone();
     } else if let Some((min, max)) = session.wave.range() {
         cards.push((
-            "最新值".to_string(),
+            tr("最新值", "Latest").to_string(),
             fmt_number(session.wave.last().unwrap_or(0.0)),
         ));
-        cards.push(("最小值".to_string(), fmt_number(min)));
-        cards.push(("最大值".to_string(), fmt_number(max)));
-        cards.push(("样本数".to_string(), session.wave.len().to_string()));
+        cards.push((tr("最小值", "Min").to_string(), fmt_number(min)));
+        cards.push((tr("最大值", "Max").to_string(), fmt_number(max)));
+        cards.push((tr("样本数", "Samples").to_string(), session.wave.len().to_string()));
     }
     ui.row()
         .w_fill()
@@ -372,16 +409,21 @@ pub(crate) fn values_ui(ui: &mut Ui<'_>, session: &mut Session) {
         .items_center()
         .flex_wrap()
         .children(|ui| {
-            ui.text("数值显示").text_sm().muted();
-            if ui.button("清空").small().clicked() {
+            ui.text(tr("数值显示", "Values")).text_sm().muted();
+            if ui.button(tr("清空", "Clear")).small().clicked() {
                 session.clear_numeric_data();
             }
             if from_custom {
-                ui.text("来自自定义解析字段").text_sm().muted();
-            } else {
-                ui.text("取波形数值样本（按当前协议/规则提取）")
+                ui.text(tr("来自自定义解析字段", "From custom parsed fields"))
                     .text_sm()
                     .muted();
+            } else {
+                ui.text(tr(
+                    "取波形数值样本（按当前协议/规则提取）",
+                    "Waveform numeric samples (extracted by current protocol/rule)",
+                ))
+                .text_sm()
+                .muted();
             }
         });
     if cards.is_empty() {
@@ -392,7 +434,7 @@ pub(crate) fn values_ui(ui: &mut Ui<'_>, session: &mut Session) {
             .bordered()
             .rounded_md()
             .children(|ui| {
-                ui.text("等待数值…").muted();
+                ui.text(tr("等待数值…", "Waiting for values…")).muted();
             });
         return;
     }
@@ -442,49 +484,62 @@ pub(crate) fn spectrum_ui(
         .items_center()
         .flex_wrap()
         .children(|ui| {
-            ui.text("频谱图").text_sm().muted();
-            ui.text("采样率").text_sm().muted();
+            ui.text(tr("频谱图", "Spectrum")).text_sm().muted();
+            ui.text(tr("采样率", "Sample Rate")).text_sm().muted();
             ui.number_input(&mut session.sample_rate_hz, 1..=1_000_000)
                 .w(86)
-                .tooltip("用于把频点换算成频率（Hz）");
+                .tooltip(tr(
+                    "用于把频点换算成频率（Hz）",
+                    "Used to convert bins to frequency (Hz)",
+                ));
             ui.text("Hz").text_sm().muted();
             let windows = [
-                (SpectrumWindow::Hann, "窗: 汉宁"),
-                (SpectrumWindow::Hamming, "窗: 海明"),
-                (SpectrumWindow::Blackman, "窗: Blackman"),
-                (SpectrumWindow::Rect, "窗: 矩形"),
+                (SpectrumWindow::Hann, tr("窗: 汉宁", "Window: Hann")),
+                (SpectrumWindow::Hamming, tr("窗: 海明", "Window: Hamming")),
+                (SpectrumWindow::Blackman, "Window: Blackman"),
+                (SpectrumWindow::Rect, tr("窗: 矩形", "Window: Rect")),
             ];
             ui.select(&mut session.spectrum_window, &windows)
                 .w(124)
-                .tooltip("FFT 加窗类型：减少频谱泄漏");
-            ui.checkbox(&mut session.spectrum_log, "对数幅度")
-                .tooltip("以 dB 刻度显示幅度（0 ~ -60dB）");
-            if ui.button("清空").small().clicked() {
+                .tooltip(tr(
+                    "FFT 加窗类型：减少频谱泄漏",
+                    "FFT window type: reduces spectral leakage",
+                ));
+            ui.checkbox(&mut session.spectrum_log, tr("对数幅度", "Log Magnitude"))
+                .tooltip(tr("以 dB 刻度显示幅度（0 ~ -60dB）", "Show magnitude in dB (0 to -60 dB)"));
+            if ui.button(tr("清空", "Clear")).small().clicked() {
                 session.wave.clear();
             }
             if ui
-                .button("导出 CSV")
+                .button(tr("导出 CSV", "Export CSV"))
                 .small()
-                .tooltip("把当前频谱数据导出为 CSV 文件")
+                .tooltip(tr(
+                    "把当前频谱数据导出为 CSV 文件",
+                    "Export current spectrum data as a CSV file",
+                ))
                 .clicked()
             {
                 *pending_export_spectrum = Some(session.id);
                 ui.show_file_dialog(
                     "export_spectrum_csv",
                     FileDialog::save_file()
-                        .filter("CSV 文件", &["csv"])
+                        .filter(tr("CSV 文件", "CSV files"), &["csv"])
                         .file_name("spectrum.csv"),
                 );
             }
             if bins.len() < 2 {
-                ui.text("需要至少 4 个数值样本").text_sm().muted();
+                ui.text(tr("需要至少 4 个数值样本", "At least 4 numeric samples required"))
+                    .text_sm()
+                    .muted();
             } else if let Some(bin) = peak_bin {
                 let hz = bin as f32 * sample_rate as f32 / n as f32;
                 ui.text(format!(
-                    "峰值 {:.1} Hz（频点 {}，N={}，样本 {}）",
+                    "{} {:.1} Hz ({} {}, N={n}, {} {})",
+                    tr("峰值", "Peak"),
                     hz,
+                    tr("频点", "bin"),
                     bin,
-                    n,
+                    tr("样本", "samples"),
                     samples.len()
                 ))
                 .text_sm()
@@ -505,7 +560,12 @@ pub(crate) fn spectrum_ui(
         }
         let max_mag = bins.iter().skip(1).copied().fold(0.0f32, f32::max);
         if max_mag <= 0.0 {
-            p.text(Font::ui(12.0), (10.0, 10.0), "无信号", theme.muted_foreground);
+            p.text(
+                Font::ui(12.0),
+                (10.0, 10.0),
+                tr("无信号", "No signal"),
+                theme.muted_foreground,
+            );
             return;
         }
         let count = bins.len() - 1;
@@ -540,7 +600,7 @@ pub(crate) fn spectrum_ui(
             let y = h - 8.0 - value * (h - 24.0);
             p.circle((x, y), 3.0, 1.5, theme.warning);
             let hz = bin as f32 * sample_rate as f32 / n as f32;
-            let label = format!("峰值 {:.1} Hz", hz);
+            let label = format!("{} {:.1} Hz", tr("峰值", "Peak"), hz);
             let text_w = p.measure(font, &label);
             let text_x = (x + 6.0).min(w - text_w - 4.0).max(4.0);
             p.text(font, (text_x, 8.0), label, theme.warning);
@@ -563,9 +623,9 @@ pub(crate) fn image_ui(ui: &mut Ui<'_>, session: &mut Session, pending_export_im
         .items_center()
         .flex_wrap()
         .children(|ui| {
-            ui.text("图像调试").text_sm().muted();
+            ui.text(tr("图像调试", "Image Debug")).text_sm().muted();
             let compressed = session.image.format == ImageFormat::Compressed;
-            ui.text("宽").text_sm().muted();
+            ui.text(tr("宽", "Width")).text_sm().muted();
             if ui
                 .number_input(&mut session.image.width, 1..=1024)
                 .w(70)
@@ -575,7 +635,7 @@ pub(crate) fn image_ui(ui: &mut Ui<'_>, session: &mut Session, pending_export_im
             {
                 config_changed = true;
             }
-            ui.text("高").text_sm().muted();
+            ui.text(tr("高", "Height")).text_sm().muted();
             if ui
                 .number_input(&mut session.image.height, 1..=1024)
                 .w(70)
@@ -586,47 +646,54 @@ pub(crate) fn image_ui(ui: &mut Ui<'_>, session: &mut Session, pending_export_im
                 config_changed = true;
             }
             let formats = [
-                (ImageFormat::Gray8, "灰度 8bit"),
-                (ImageFormat::Rgb565, "RGB565 小端"),
-                (ImageFormat::Rgb565Be, "RGB565 大端"),
+                (ImageFormat::Gray8, tr("灰度 8bit", "Grayscale 8-bit")),
+                (ImageFormat::Rgb565, tr("RGB565 小端", "RGB565 LE")),
+                (ImageFormat::Rgb565Be, tr("RGB565 大端", "RGB565 BE")),
                 (ImageFormat::Rgb888, "RGB888"),
                 (ImageFormat::Bgr888, "BGR888"),
-                (ImageFormat::Compressed, "PNG/JPEG 自动"),
+                (ImageFormat::Compressed, tr("PNG/JPEG 自动", "PNG/JPEG Auto")),
             ];
             if ui
                 .select(&mut session.image.format, &formats)
                 .w(128)
-                .tooltip("原始像素格式，或自动识别 PNG/JPEG 压缩图像")
+                .tooltip(tr(
+                    "原始像素格式，或自动识别 PNG/JPEG 压缩图像",
+                    "Raw pixel format, or auto-detect compressed PNG/JPEG",
+                ))
                 .changed()
             {
                 config_changed = true;
             }
-            if ui.button("清空").small().clicked() {
+            if ui.button(tr("清空", "Clear")).small().clicked() {
                 session.clear_image();
             }
             if ui
-                .button("保存图像")
+                .button(tr("保存图像", "Save Image"))
                 .small()
-                .tooltip("把当前完整图像帧保存为 BMP 文件")
+                .tooltip(tr(
+                    "把当前完整图像帧保存为 BMP 文件",
+                    "Save the current full image frame as a BMP file",
+                ))
                 .clicked()
             {
                 *pending_export_image = Some(session.id);
                 ui.show_file_dialog(
                     "export_image",
                     FileDialog::save_file()
-                        .filter("BMP 图像", &["bmp"])
+                        .filter(tr("BMP 图像", "BMP images"), &["bmp"])
                         .file_name("image.bmp"),
                 );
             }
             if session.image.format == ImageFormat::Compressed {
                 let (w, h) = session.image_dims();
                 ui.text(format!(
-                    "已缓存 {} B；{}",
+                    "{} {} B; {}",
+                    tr("已缓存", "Buffered"),
                     session.image_buf_len(),
                     if session.image_has_frame() {
-                        format!("已解码 {w}×{h}")
+                        format!("{} {w}×{h}", tr("已解码", "decoded"))
                     } else {
-                        "等待完整图像".to_string()
+                        tr("等待完整图像", "waiting for full image").to_string()
                     }
                 ))
                 .text_sm()
@@ -635,10 +702,16 @@ pub(crate) fn image_ui(ui: &mut Ui<'_>, session: &mut Session, pending_export_im
                 let frame_size = session.image.frame_size();
                 let has_frame = frame_size > 0 && session.image_frame.len() >= frame_size;
                 ui.text(format!(
-                    "帧大小 {} B；已缓存 {} B；{}",
+                    "{} {} B; {} {} B; {}",
+                    tr("帧大小", "Frame size"),
                     frame_size,
+                    tr("已缓存", "buffered"),
                     session.image_buf_len(),
-                    if has_frame { "已显示一帧" } else { "等待完整帧" }
+                    if has_frame {
+                        tr("已显示一帧", "one frame shown")
+                    } else {
+                        tr("等待完整帧", "waiting for full frame")
+                    }
                 ))
                 .text_sm()
                 .muted();
@@ -670,9 +743,15 @@ pub(crate) fn image_ui(ui: &mut Ui<'_>, session: &mut Session, pending_export_im
                 Font::ui(12.0),
                 (10.0, 10.0),
                 if compressed {
-                    "等待图像数据（自动识别完整 PNG/JPEG 帧并解码）"
+                    tr(
+                        "等待图像数据（自动识别完整 PNG/JPEG 帧并解码）",
+                        "Waiting for image data (auto-detect and decode full PNG/JPEG frames)",
+                    )
                 } else {
-                    "等待图像数据（按 宽 × 高 × 每像素字节数 接收原始帧）"
+                    tr(
+                        "等待图像数据（按 宽 × 高 × 每像素字节数 接收原始帧）",
+                        "Waiting for image data (raw frames of width × height × bytes per pixel)",
+                    )
                 },
                 theme.muted_foreground,
             );

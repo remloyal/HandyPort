@@ -1,15 +1,21 @@
 use cpui::Ui;
 
+use crate::i18n::tr;
 use crate::session::{AutoReplyRule, Session};
 
 pub(crate) fn auto_reply_dialog_ui(ui: &mut Ui<'_>, session: &mut Session) {
     let theme = ui.theme();
     let mut apply = false;
-    ui.dialog("auto_reply").title("自动应答规则").children(|ui| {
-        ui.text("收到匹配内容时自动发送回复：关键字不区分大小写，re: 开头按正则匹配；文本回复追加当前行尾，HEX 回复按字节发送。")
-            .text_sm()
-            .muted();
-        ui.checkbox(&mut session.auto_reply, "启用自动应答");
+    ui.dialog("auto_reply")
+        .title(tr("自动应答规则", "Auto Reply Rules"))
+        .children(|ui| {
+        ui.text(tr(
+            "收到匹配内容时自动发送回复：关键字不区分大小写，re: 开头按正则匹配；文本回复追加当前行尾，HEX 回复按字节发送。",
+            "Auto-send replies when received data matches: keywords are case-insensitive, prefix re: for regex; text replies append the current line ending, HEX replies are sent as bytes.",
+        ))
+        .text_sm()
+        .muted();
+        ui.checkbox(&mut session.auto_reply, tr("启用自动应答", "Enable Auto Reply"));
         ui.separator();
         let mut remove: Option<usize> = None;
         for index in 0..session.auto_reply_rules.len() {
@@ -22,32 +28,38 @@ pub(crate) fn auto_reply_dialog_ui(ui: &mut Ui<'_>, session: &mut Session) {
                 .rounded_sm()
                 .children(|ui| {
                     ui.row().w_fill().gap(6.0).items_center().children(|ui| {
-                        ui.checkbox(&mut session.auto_reply_rules[index].enabled, "启用");
-                        ui.text("匹配").text_sm().muted();
+                        ui.checkbox(
+                            &mut session.auto_reply_rules[index].enabled,
+                            tr("启用", "Enabled"),
+                        );
+                        ui.text(tr("匹配", "Match")).text_sm().muted();
                         if ui
                             .text_input(&mut session.auto_reply_rules[index].pattern)
                             .mono()
                             .w_fill()
-                            .placeholder("关键字或 re:正则")
+                            .placeholder(tr("关键字或 re:正则", "Keyword or re:regex"))
                             .changed()
                         {
                             apply = true;
                         }
-                        if ui.button("删除").small().clicked() {
+                        if ui.button(tr("删除", "Delete")).small().clicked() {
                             remove = Some(index);
                         }
                     });
                     ui.row().w_fill().gap(6.0).items_center().children(|ui| {
-                        ui.text("回复").text_sm().muted();
+                        ui.text(tr("回复", "Reply")).text_sm().muted();
                         ui.text_input(&mut session.auto_reply_rules[index].reply)
                             .mono()
                             .w_fill()
-                            .placeholder("文本或 HEX");
+                            .placeholder(tr("文本或 HEX", "Text or HEX"));
                         ui.checkbox(&mut session.auto_reply_rules[index].hex, "HEX");
-                        ui.text("延迟").text_sm().muted();
+                        ui.text(tr("延迟", "Delay")).text_sm().muted();
                         ui.number_input(&mut session.auto_reply_rules[index].delay_ms, 0..=60_000)
                             .w(64)
-                            .tooltip("匹配后延迟多少毫秒发送");
+                            .tooltip(tr(
+                                "匹配后延迟多少毫秒发送",
+                                "Delay in milliseconds before sending after a match",
+                            ));
                         ui.text("ms").text_sm().muted();
                     });
                 });
@@ -57,13 +69,18 @@ pub(crate) fn auto_reply_dialog_ui(ui: &mut Ui<'_>, session: &mut Session) {
             apply = true;
         }
         if session.auto_reply_rules.is_empty() {
-            ui.text("暂无规则，点击下方“添加规则”创建").text_sm().muted();
+            ui.text(tr(
+                "暂无规则，点击下方“添加规则”创建",
+                "No rules yet. Click “Add Rule” below to create one",
+            ))
+            .text_sm()
+            .muted();
         }
         if let Some(err) = &session.auto_reply_error {
             ui.text(err).text_sm().text_color(theme.danger);
         }
         ui.row().w_fill().gap(8.0).items_center().children(|ui| {
-            if ui.button("+ 添加规则").small().clicked() {
+            if ui.button(tr("+ 添加规则", "+ Add Rule")).small().clicked() {
                 session.auto_reply_rules.push(AutoReplyRule {
                     enabled: true,
                     pattern: String::new(),
@@ -74,10 +91,10 @@ pub(crate) fn auto_reply_dialog_ui(ui: &mut Ui<'_>, session: &mut Session) {
                 apply = true;
             }
             ui.spacer();
-            if ui.button("应用").small().clicked() {
+            if ui.button(tr("应用", "Apply")).small().clicked() {
                 apply = true;
             }
-            if ui.button("关闭").small().clicked() {
+            if ui.button(tr("关闭", "Close")).small().clicked() {
                 ui.close_dialog("auto_reply");
             }
         });
