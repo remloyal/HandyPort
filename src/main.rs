@@ -8,6 +8,7 @@ mod script;
 mod session;
 mod session_types;
 mod share;
+mod shortcuts;
 mod spectrum;
 mod storage;
 mod template_script;

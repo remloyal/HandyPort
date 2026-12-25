@@ -3,6 +3,7 @@
 use cpui::Ui;
 
 use crate::i18n::tr;
+use crate::shortcuts::{ShortcutAction, ShortcutConfig};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PaletteAction {
@@ -92,8 +93,27 @@ pub(crate) fn filter_palette(
         .collect()
 }
 
+/// 命令面板条目显示当前生效的快捷键提示。
+fn palette_hint(action: PaletteAction, hint: &str, shortcuts: &ShortcutConfig) -> String {
+    let shortcut_action = match action {
+        PaletteAction::ToggleConnection => Some(ShortcutAction::ToggleConnection),
+        PaletteAction::ToggleAlwaysOnTop => Some(ShortcutAction::AlwaysOnTop),
+        PaletteAction::ToggleFullscreen => Some(ShortcutAction::Fullscreen),
+        PaletteAction::ToggleSendCollapsed => Some(ShortcutAction::ToggleSendPanel),
+        _ => None,
+    };
+    match shortcut_action {
+        Some(action) => shortcuts.get(action).display(),
+        None => hint.to_string(),
+    }
+}
+
 /// 渲染命令面板；点击条目或按 Enter 执行第一项。
-pub(crate) fn command_palette_ui(ui: &mut Ui<'_>, query: &mut String) -> Option<PaletteAction> {
+pub(crate) fn command_palette_ui(
+    ui: &mut Ui<'_>,
+    query: &mut String,
+    shortcuts: &ShortcutConfig,
+) -> Option<PaletteAction> {
     if !ui.is_dialog_open("command_palette") {
         return None;
     }
@@ -116,11 +136,12 @@ pub(crate) fn command_palette_ui(ui: &mut Ui<'_>, query: &mut String) -> Option<
                     .muted();
             }
             for (action, label, hint) in &matches {
+                let hint = palette_hint(*action, hint, shortcuts);
                 ui.row().w_fill().gap(8.0).items_center().children(|ui| {
                     if ui.button(*label).small().ghost().w_fill().clicked() {
                         chosen = Some(*action);
                     }
-                    ui.text(*hint).text_sm().muted().w(56.0);
+                    ui.text(hint).text_sm().muted().w(96.0);
                 });
             }
             ui.text(tr(

@@ -3,13 +3,16 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use cpui::{Appearance, FileDialog, IconName, Key, Shortcut, Ui};
+use cpui::{Appearance, FileDialog, IconName, Key, KeyCode, Shortcut, Ui};
 
 use crate::session::{
     DEFAULT_TIME_FORMAT, EntryKind, Kind, Protocol, Session, Status, VizMode, is_valid_time_format,
 };
 use crate::i18n::{self, Language, tr};
 use crate::share::LogShare;
+use crate::shortcuts::{
+    KeyBinding, ShortcutAction, ShortcutConfig, load_shortcuts, save_shortcuts,
+};
 use crate::storage::{
     AppState, Config, ConfigBundle, ConfigTemplate, SendHistory, SendTemplate, SendTemplateItem,
     load_commands, load_config_templates, load_send_templates, load_state, save_commands,
@@ -112,6 +115,8 @@ pub struct App {
     pub(crate) time_format: String,
     commands: Vec<(String, String)>,
     send_collapsed: bool,
+    pub(crate) shortcuts: ShortcutConfig,
+    pub(crate) shortcut_capture: Option<ShortcutAction>,
     fullscreen: bool,
     titlebar_close_hovered: bool,
     topmost_applied: Option<bool>,
@@ -346,6 +351,8 @@ impl Default for App {
             time_format,
             commands: load_commands(),
             send_collapsed: false,
+            shortcuts: load_shortcuts(),
+            shortcut_capture: None,
             fullscreen: false,
             titlebar_close_hovered: false,
             topmost_applied: None,
@@ -761,33 +768,15 @@ impl App {
         }
     }
 
+    fn shortcut_pressed(&self, ui: &Ui<'_>, action: ShortcutAction) -> bool {
+        self.shortcuts
+            .get(action)
+            .to_shortcut()
+            .is_some_and(|shortcut| ui.shortcut_pressed(shortcut))
+    }
+
     fn handle_shortcuts(&mut self, ui: &mut Ui<'_>) {
         let idx = self.active_index();
-        // Ctrl+K 打开命令面板
-        if ui.shortcut_pressed(Shortcut::new('k').ctrl()) {
-            self.palette_query.clear();
-            ui.open_dialog("command_palette");
-        }
-        // Ctrl+Q 打开/关闭当前串口或 HID
-        if ui.shortcut_pressed(Shortcut::new('q').ctrl()) {
-            self.toggle_connection();
-        }
-        if ui.shortcut_pressed(Shortcut::new('t').ctrl()) {
-            self.send_collapsed = !self.send_collapsed;
-        }
-        if ui.shortcut_pressed(Shortcut::new('q').alt()) {
-            self.fullscreen = !self.fullscreen;
-            ui.set_fullscreen(self.fullscreen);
-        }
-        if ui.shortcut_pressed(Shortcut::new('t').alt()) {
-            self.always_on_top = !self.always_on_top;
-            self.persist_config();
-        }
-        if ui.shortcut_pressed(Shortcut::new('w').alt()) {
-            if let Some(session) = self.sessions.get_mut(idx) {
-                session.auto_scroll = !session.auto_scroll;
-            }
-        }
         // 鼠标悬停在日志区时 Ctrl+A 全选日志行（不影响输入框内的全选）
         if ui.shortcut_pressed(Shortcut::command('a')) {
             if let Some(session) = self.sessions.get_mut(idx) {
@@ -796,25 +785,114 @@ impl App {
                 }
             }
         }
-        if ui.shortcut_pressed(Shortcut::new('e').alt()) {
+        // 捕获快捷键时不触发任何可自定义动作
+        if self.shortcut_capture.is_some() {
+            return;
+        }
+        if self.shortcut_pressed(ui, ShortcutAction::CommandPalette) {
+            self.palette_query.clear();
+            ui.open_dialog("command_palette");
+        }
+        if self.shortcut_pressed(ui, ShortcutAction::ToggleConnection) {
+            self.toggle_connection();
+        }
+        if self.shortcut_pressed(ui, ShortcutAction::ToggleSendPanel) {
+            self.send_collapsed = !self.send_collapsed;
+        }
+        if self.shortcut_pressed(ui, ShortcutAction::Fullscreen) {
+            self.fullscreen = !self.fullscreen;
+            ui.set_fullscreen(self.fullscreen);
+        }
+        if self.shortcut_pressed(ui, ShortcutAction::AlwaysOnTop) {
+            self.always_on_top = !self.always_on_top;
+            self.persist_config();
+        }
+        if self.shortcut_pressed(ui, ShortcutAction::AutoScroll) {
+            if let Some(session) = self.sessions.get_mut(idx) {
+                session.auto_scroll = !session.auto_scroll;
+            }
+        }
+        if self.shortcut_pressed(ui, ShortcutAction::ToggleHexText) {
             if let Some(session) = self.sessions.get_mut(idx) {
                 session.toggle_hex_text();
             }
         }
-        if ui.shortcut_pressed(Shortcut::new('d').alt()) {
+        if self.shortcut_pressed(ui, ShortcutAction::ToggleTimestamp) {
             if let Some(session) = self.sessions.get_mut(idx) {
                 session.toggle_timestamp();
             }
         }
-        if ui.shortcut_pressed(Shortcut::new(Key::F2)) {
+        if self.shortcut_pressed(ui, ShortcutAction::FormatJson) {
             if let Some(session) = self.sessions.get_mut(idx) {
                 session.format_json();
             }
         }
-        if ui.shortcut_pressed(Shortcut::new(Key::F3)) {
+        if self.shortcut_pressed(ui, ShortcutAction::MergeLines) {
             if let Some(session) = self.sessions.get_mut(idx) {
                 session.merge_lines();
             }
+        }
+    }
+
+    /// 捕获新的快捷键：Esc 取消，无修饰 Backspace/Delete 清除，其余按下的组合键保存。
+    fn handle_shortcut_capture(&mut self, ui: &mut Ui<'_>) {
+        let Some(action) = self.shortcut_capture else {
+            return;
+        };
+        // 设置窗口已关闭或不在快捷键页时结束捕获
+        if !ui.is_dialog_open("settings") || self.settings_tab != 3 {
+            self.shortcut_capture = None;
+            return;
+        }
+        // 取走 Esc，避免同时关闭设置对话框
+        if ui.take_key(Key::Escape) {
+            self.shortcut_capture = None;
+            return;
+        }
+        let shortcuts = ui.input().shortcuts.clone();
+        for shortcut in shortcuts {
+            let no_mods = !shortcut.mods.ctrl
+                && !shortcut.mods.alt
+                && !shortcut.mods.shift
+                && !shortcut.mods.cmd;
+            // 无修饰 Backspace/Delete 清除绑定
+            if no_mods
+                && matches!(
+                    shortcut.key,
+                    KeyCode::Named(Key::Backspace) | KeyCode::Named(Key::Delete)
+                )
+            {
+                if let KeyCode::Named(key) = shortcut.key {
+                    ui.take_key(key);
+                }
+                self.shortcuts.set(action, KeyBinding::default());
+                let _ = save_shortcuts(&self.shortcuts);
+                self.shortcut_capture = None;
+                self.toast_shortcut_updated();
+                return;
+            }
+            // 普通字符必须带修饰键，避免把日常输入当作快捷键
+            if matches!(shortcut.key, KeyCode::Char(_)) && no_mods {
+                continue;
+            }
+            let Some(binding) = KeyBinding::from_shortcut(shortcut) else {
+                continue;
+            };
+            if let KeyCode::Named(key) = shortcut.key {
+                ui.take_key(key);
+            }
+            self.shortcuts.set(action, binding);
+            let _ = save_shortcuts(&self.shortcuts);
+            self.shortcut_capture = None;
+            self.toast_shortcut_updated();
+            return;
+        }
+    }
+
+    fn toast_shortcut_updated(&mut self) {
+        let idx = self.active_index();
+        if let Some(session) = self.sessions.get_mut(idx) {
+            session.toast = Some(tr("快捷键已更新", "Shortcut updated").to_string());
         }
     }
 
@@ -1262,6 +1340,7 @@ impl cpui::App for App {
             }
         }
         self.handle_shortcuts(ui);
+        self.handle_shortcut_capture(ui);
 
         // 保存日志对话框返回
         let save_path = ui
@@ -1852,7 +1931,7 @@ impl cpui::App for App {
                     });
             });
 
-        if let Some(action) = command_palette_ui(ui, &mut self.palette_query) {
+        if let Some(action) = command_palette_ui(ui, &mut self.palette_query, &self.shortcuts) {
             self.apply_palette_action(ui, action);
         }
 

@@ -8,6 +8,7 @@ use crate::i18n::{Language, set_language, tr};
 use crate::session::{
     DEFAULT_TIME_FORMAT, TIME_FORMAT_PRESETS, format_timestamp, is_valid_time_format,
 };
+use crate::shortcuts::{ShortcutAction, save_shortcuts};
 
 pub(crate) fn settings_ui(ui: &mut Ui<'_>, app: &mut App) {
     let mut save = false;
@@ -37,7 +38,7 @@ pub(crate) fn settings_ui(ui: &mut Ui<'_>, app: &mut App) {
             ui.column().w_fill().gap(8.0).children(|ui| match app.settings_tab {
                 1 => submitted = upload_tab(ui, app),
                 2 => data_tab(ui, app),
-                3 => shortcuts_tab(ui),
+                3 => shortcuts_tab(ui, app),
                 _ => appearance_tab(ui, app),
             });
         });
@@ -277,32 +278,55 @@ fn data_tab(ui: &mut Ui<'_>, app: &mut App) {
     });
 }
 
-fn shortcuts_tab(ui: &mut Ui<'_>) {
+fn shortcuts_tab(ui: &mut Ui<'_>, app: &mut App) {
     ui.text(tr("快捷键", "Shortcuts")).text_sm().muted();
-    for line in [
-        tr(
-            "Ctrl+K 命令面板    Ctrl+Q 打开/关闭当前串口    Ctrl+T 收起/展开发送栏",
-            "Ctrl+K Command palette    Ctrl+Q Open/close port    Ctrl+T Collapse/expand send panel",
-        ),
-        tr(
-            "Alt+Q 全屏    Alt+T 窗口置顶    Alt+W 滚屏/固定",
-            "Alt+Q Fullscreen    Alt+T Always on top    Alt+W Auto-scroll/hold",
-        ),
-        tr(
-            "Alt+E HEX↔文本    Alt+D 时间戳↔时间",
-            "Alt+E HEX↔text    Alt+D Timestamp↔time",
-        ),
-        tr(
-            "F2 格式化 JSON    F3 合并为一行",
-            "F2 Format JSON    F3 Merge into one line",
-        ),
-        tr(
-            "Ctrl+A 全选日志    Ctrl+C 复制选中日志",
-            "Ctrl+A Select all log    Ctrl+C Copy selected log",
-        ),
-    ] {
-        ui.text(line).text_sm().muted();
+    ui.text(tr(
+        "点击快捷键按钮后按下新的组合键；Esc 取消，Backspace 清除。",
+        "Click a shortcut button, then press a new combination; Esc cancels, Backspace clears.",
+    ))
+    .text_sm()
+    .muted();
+    let mut capture = app.shortcut_capture;
+    for action in ShortcutAction::ALL {
+        let capturing = capture == Some(action);
+        let text = if capturing {
+            tr("按下快捷键…", "Press shortcut…").to_string()
+        } else {
+            app.shortcuts.get(action).display()
+        };
+        ui.row().w_fill().gap(8.0).items_center().children(|ui| {
+            ui.text(action.label()).text_sm();
+            ui.spacer();
+            if ui
+                .button(text)
+                .small()
+                .w(140.0)
+                .when(capturing, |button| button.primary())
+                .clicked()
+            {
+                capture = Some(action);
+            }
+        });
     }
+    if capture != app.shortcut_capture {
+        app.shortcut_capture = capture;
+    }
+    ui.separator();
+    if ui
+        .button(tr("恢复默认快捷键", "Reset Defaults"))
+        .small()
+        .clicked()
+    {
+        app.shortcuts.reset();
+        let _ = save_shortcuts(&app.shortcuts);
+        app.shortcut_capture = None;
+    }
+    ui.text(tr(
+        "Ctrl+A 全选日志    Ctrl+C 复制选中日志（固定，不可自定义）",
+        "Ctrl+A Select all log    Ctrl+C Copy selected log (fixed, not customizable)",
+    ))
+    .text_sm()
+    .muted();
 }
 
 #[cfg(test)]
