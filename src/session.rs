@@ -32,8 +32,12 @@ mod tests;
 pub struct Session {
     pub id: usize,
     pub title: String,
+    /// 用户手动重命名后不再随连接自动修改标题。
+    pub custom_title: bool,
     pub kind: Kind,
     pub status: Status,
+    /// 串口输入信号线状态位：bit0 CTS、bit1 DSR、bit2 CD、bit3 RI。
+    pub signals: u8,
     pub com: ComConfig,
     pub hid: HidConfig,
     /// 当前 HID 设备的报告描述符解析结果（打开成功后填充）。
@@ -193,8 +197,10 @@ impl Session {
         Self {
             id,
             title,
+            custom_title: false,
             kind: Kind::Com,
             status: Status::Closed,
+            signals: 0,
             com: ComConfig::default(),
             hid: HidConfig::default(),
             hid_info: None,
@@ -311,6 +317,7 @@ impl Session {
     pub fn to_state(&self) -> SessionState {
         SessionState {
             title: self.title.clone(),
+            custom_title: self.custom_title,
             kind: self.kind,
             com: self.com.clone(),
             hid: self.hid.clone(),
@@ -352,6 +359,7 @@ impl Session {
 
     pub fn apply_state(&mut self, state: &SessionState) {
         self.title = state.title.clone();
+        self.custom_title = state.custom_title;
         self.kind = state.kind;
         self.com = state.com.clone();
         self.hid = state.hid.clone();
@@ -448,7 +456,10 @@ impl Session {
                 self.evt_rx = Some(evt_rx);
                 self.reconnect_at = None;
                 self.status = Status::Open(desc.clone());
-                self.title = self.com.port_name.clone();
+                self.signals = 0;
+                if !self.custom_title {
+                    self.title = self.com.port_name.clone();
+                }
                 self.last_error = None;
                 self.next_auto = None;
                 self.push_note(format!("已打开 {desc}"), EntryKind::Note);
@@ -501,11 +512,14 @@ impl Session {
                     entry.info.product_string().unwrap_or("未知设备")
                 );
                 self.status = Status::Open(desc.clone());
-                self.title = format!(
-                    "HID {:04X}:{:04X}",
-                    entry.info.vendor_id(),
-                    entry.info.product_id()
-                );
+                self.signals = 0;
+                if !self.custom_title {
+                    self.title = format!(
+                        "HID {:04X}:{:04X}",
+                        entry.info.vendor_id(),
+                        entry.info.product_id()
+                    );
+                }
                 self.last_error = None;
                 self.next_auto = None;
                 let detail = match &info {
@@ -528,6 +542,7 @@ impl Session {
         self.cmd_tx = None;
         self.evt_rx = None;
         self.hid_info = None;
+        self.signals = 0;
         self.last_error = Some(message.clone());
         self.toast = Some(message.clone());
         self.status = Status::Error(message.clone());
@@ -542,6 +557,7 @@ impl Session {
         }
         self.evt_rx = None;
         self.status = Status::Closed;
+        self.signals = 0;
         self.next_auto = None;
         self.reconnect_at = None;
         if was_open {
@@ -785,6 +801,9 @@ impl Session {
                         EntryKind::Note,
                     );
                 }
+                WorkerEvent::Signals(bits) => {
+                    self.signals = bits;
+                }
                 WorkerEvent::Error(message) => {
                     let was_open = self.is_open();
                     self.last_error = Some(message.clone());
@@ -793,6 +812,7 @@ impl Session {
                     self.push_note(message, EntryKind::Error);
                     self.cmd_tx = None;
                     self.evt_rx = None;
+                    self.signals = 0;
                     self.next_auto = None;
                     self.clear_transfers();
                     if was_open {
@@ -807,6 +827,7 @@ impl Session {
                     }
                     self.cmd_tx = None;
                     self.evt_rx = None;
+                    self.signals = 0;
                     self.next_auto = None;
                     self.clear_transfers();
                     if was_open {
@@ -819,6 +840,7 @@ impl Session {
             let was_open = self.is_open();
             self.cmd_tx = None;
             self.evt_rx = None;
+            self.signals = 0;
             self.next_auto = None;
             self.clear_transfers();
             if was_open {

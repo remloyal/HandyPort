@@ -38,6 +38,8 @@ fn state_path() -> PathBuf {
 #[serde(default)]
 pub struct SessionState {
     pub title: String,
+    #[serde(default)]
+    pub custom_title: bool,
     pub kind: Kind,
     pub com: ComConfig,
     pub hid: HidConfig,

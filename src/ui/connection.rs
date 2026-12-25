@@ -84,7 +84,8 @@ pub(crate) fn com_controls(
     open: bool,
     wake: &WakeSlot,
 ) {
-    let danger = ui.theme().danger;
+    let theme = ui.theme();
+    let danger = theme.danger;
     ui.text("串口").text_sm().muted();
     if ports.is_empty() {
         ui.text("未发现串口").text_sm().text_color(danger);
@@ -184,6 +185,21 @@ pub(crate) fn com_controls(
         let value = session.com.rts;
         if session.is_open() {
             session.set_rts(value);
+        }
+    }
+
+    // 输入信号线状态：亮色表示有效，否则灰色
+    if open {
+        const TIP: &str = "串口输入信号线状态（CTS/DSR/CD/RI）";
+        ui.text("信号").text_sm().muted().tooltip(TIP);
+        for (index, name) in ["CTS", "DSR", "CD", "RI"].into_iter().enumerate() {
+            let active = session.signals & (1 << index) != 0;
+            let color = if active {
+                theme.success
+            } else {
+                theme.muted_foreground
+            };
+            ui.text(name).text_sm().text_color(color).tooltip(TIP);
         }
     }
 

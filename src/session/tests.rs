@@ -768,6 +768,21 @@
         assert_eq!(&restored.modbus_slave_store.coils[..3], &[true, false, true]);
         assert!(restored.modbus_slave_error.is_none());
     }
+
+    #[test]
+    fn custom_title_roundtrip_and_default() {
+        let state: SessionState = serde_json::from_str(r#"{"title":"t"}"#).unwrap();
+        assert!(!state.custom_title);
+
+        let mut session = Session::new(1, "我的设备".to_string());
+        session.custom_title = true;
+        let state = session.to_state();
+        assert!(state.custom_title);
+        let mut restored = Session::new(2, "恢复".to_string());
+        restored.apply_state(&state);
+        assert!(restored.custom_title);
+        assert_eq!(restored.title, "我的设备");
+    }
     #[test]
     fn auto_reply_rules_match_and_queue() {
         let mut session = Session::new(1, "测试".to_string());

@@ -5,7 +5,7 @@ use std::io;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use cpui::Waker;
 use hidapi::{DeviceInfo, HidApi, HidDevice};
@@ -402,6 +402,8 @@ pub enum WorkerEvent {
     Info(String),
     /// HID Feature 报告读取结果：(报告 ID, 原始字节)。
     FeatureData(u8, Vec<u8>),
+    /// 串口输入信号线状态位：bit0 CTS、bit1 DSR、bit2 CD、bit3 RI。
+    Signals(u8),
     /// 致命错误，随后会收到 Closed。
     Error(String),
     Closed,
@@ -430,6 +432,8 @@ pub fn spawn_com_worker(
 ) {
     thread::spawn(move || {
         let mut buf = [0u8; 4096];
+        let mut last_signals: Option<u8> = None;
+        let mut last_poll = Instant::now();
         'outer: loop {
             loop {
                 match cmds.try_recv() {
@@ -481,6 +485,20 @@ pub fn spawn_com_worker(
                     wake_ui(&wake_slot);
                     break;
                 }
+            }
+
+            // 每 200ms 轮询一次输入信号线，状态变化时才通知 UI
+            if last_poll.elapsed() >= Duration::from_millis(200) {
+                let bits = (port.read_clear_to_send().unwrap_or(false) as u8)
+                    | ((port.read_data_set_ready().unwrap_or(false) as u8) << 1)
+                    | ((port.read_carrier_detect().unwrap_or(false) as u8) << 2)
+                    | ((port.read_ring_indicator().unwrap_or(false) as u8) << 3);
+                if last_signals != Some(bits) {
+                    last_signals = Some(bits);
+                    let _ = events.send(WorkerEvent::Signals(bits));
+                    wake_ui(&wake_slot);
+                }
+                last_poll = Instant::now();
             }
         }
     });

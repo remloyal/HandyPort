@@ -18,6 +18,7 @@ use crate::ui::auto_reply::auto_reply_dialog_ui;
 use crate::ui::highlight::highlight_dialog_ui;
 use crate::ui::history::history_dialog_ui;
 use crate::ui::modbus_slave::modbus_slave_dialog_ui;
+use crate::ui::rename::rename_session_dialog_ui;
 use crate::ui::script::script_dialog_ui;
 use crate::ui::settings::settings_ui;
 use crate::ui::log::{log_ui, receive_toolbar_ui};
@@ -63,6 +64,9 @@ pub struct App {
     pending_export_spectrum: Option<usize>,
     pending_export_image: Option<usize>,
     pending_import: Option<usize>,
+    rename_target: Option<usize>,
+    rename_text: String,
+    duplicate_requested: Option<usize>,
     share: Option<LogShare>,
     pub(crate) send_history: SendHistory,
     pub(crate) history_search: String,
@@ -334,6 +338,9 @@ impl Default for App {
             pending_export_spectrum: None,
             pending_export_image: None,
             pending_import: None,
+            rename_target: None,
+            rename_text: String::new(),
+            duplicate_requested: None,
             share: None,
             send_history: SendHistory::load(),
             history_search: String::new(),
@@ -460,6 +467,23 @@ impl App {
                 self.active = self.sessions[next].id;
             }
         }
+    }
+
+    fn duplicate_session(&mut self, id: usize) {
+        let Some(pos) = self.sessions.iter().position(|s| s.id == id) else {
+            return;
+        };
+        // 复制当前配置（不含日志和连接状态）
+        let state = self.sessions[pos].to_state();
+        let new_id = self.next_seq;
+        self.next_seq += 1;
+        let mut session = Session::new(new_id, state.title.clone());
+        session.time_format = self.effective_time_format();
+        session.apply_state(&state);
+        session.title = format!("{} 副本", state.title);
+        session.custom_title = true;
+        self.sessions.push(session);
+        self.active = new_id;
     }
 
     fn sidebar_ui(&mut self, ui: &mut Ui<'_>) {
@@ -687,11 +711,34 @@ impl App {
         let pending_export_spectrum = &mut self.pending_export_spectrum;
         let pending_export_image = &mut self.pending_export_image;
         let pending_import = &mut self.pending_import;
+        let rename_target = &mut self.rename_target;
+        let rename_text = &mut self.rename_text;
+        let duplicate_requested = &mut self.duplicate_requested;
         let session = &mut self.sessions[idx];
         let theme = ui.theme();
 
         ui.row().w_fill().gap(8.0).items_center().children(|ui| {
             ui.text(&session.title).font_semibold().text_size(16.0);
+            if ui
+                .button("重命名")
+                .small()
+                .ghost()
+                .tooltip("重命名当前会话")
+                .clicked()
+            {
+                *rename_target = Some(session.id);
+                *rename_text = session.title.clone();
+                ui.open_dialog("rename_session");
+            }
+            if ui
+                .button("复制")
+                .small()
+                .ghost()
+                .tooltip("复制当前会话配置")
+                .clicked()
+            {
+                *duplicate_requested = Some(session.id);
+            }
             let (status_text, status_color) = match &session.status {
                 Status::Closed => ("未连接".to_string(), theme.danger),
                 Status::Open(_) => ("已连接".to_string(), theme.success),
@@ -1103,6 +1150,10 @@ impl cpui::App for App {
                     });
             });
 
+        if let Some(id) = self.duplicate_requested.take() {
+            self.duplicate_session(id);
+        }
+
         // 日志框选后按 Ctrl+C 复制（鼠标悬停在日志区时生效，避免抢占输入框的复制）
         if ui.shortcut_pressed(cpui::Shortcut::command('c')) {
             let idx = self.active_index();
@@ -1120,6 +1171,12 @@ impl cpui::App for App {
 
         settings_ui(ui, self);
         self.commands_dialog_ui(ui);
+        rename_session_dialog_ui(
+            ui,
+            &mut self.sessions,
+            &mut self.rename_target,
+            &mut self.rename_text,
+        );
         let active_idx = self.active_index();
         if let Some(session) = self.sessions.get_mut(active_idx) {
             auto_reply_dialog_ui(ui, session);
