@@ -155,6 +155,37 @@ pub(crate) fn custom_ui(ui: &mut Ui<'_>, session: &mut Session) {
                     }
                 }
             }
+            ui.checkbox(&mut session.custom.checksum_enabled, tr("校验", "Checksum"))
+                .tooltip(tr(
+                    "校验整帧末尾的校验字节（CRC16/CRC32/累加和），范围为前面的全部字节",
+                    "Validate trailing checksum bytes (CRC16/CRC32/Sum8) over all preceding bytes",
+                ));
+            if session.custom.checksum_enabled {
+                let checksum_opts = [
+                    (ChecksumKind::Crc16, "CRC16"),
+                    (ChecksumKind::Crc32, "CRC32"),
+                    (ChecksumKind::Sum8, tr("累加和", "Sum8")),
+                ];
+                ui.select(&mut session.custom.checksum_kind, &checksum_opts)
+                    .w(84)
+                    .tooltip(tr(
+                        "帧末尾校验算法：CRC16/CRC32 为 2/4 字节，累加和为 1 字节",
+                        "Trailing checksum: CRC16/CRC32 use 2/4 bytes, Sum8 uses 1 byte",
+                    ));
+                let endian_opts = [(false, tr("小端", "Little")), (true, tr("大端", "Big"))];
+                ui.select(&mut session.custom.checksum_big_endian, &endian_opts)
+                    .w(76)
+                    .disabled(session.custom.checksum_kind == ChecksumKind::Sum8)
+                    .tooltip(tr(
+                        "CRC16/CRC32 校验字节的字节序（累加和无字节序）",
+                        "Byte order of CRC16/CRC32 checksum bytes (not applicable to Sum8)",
+                    ));
+                ui.checkbox(&mut session.custom.checksum_drop, tr("失败丢弃", "Drop Invalid"))
+                    .tooltip(tr(
+                        "校验失败时丢弃该帧；取消勾选则保留帧并高亮",
+                        "Drop the frame on checksum mismatch; unchecked keeps and highlights it",
+                    ));
+            }
             ui.text(tr("关键字", "Keywords")).text_sm().muted();
             ui.text_input(&mut session.custom.keywords)
                 .w(180)

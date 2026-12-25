@@ -27,6 +27,40 @@ fn length_value(raw: &[u8], big_endian: bool) -> i64 {
     }
 }
 
+/// 校验整帧末尾的校验字节，返回 (是否通过, 期望值, 实际值)。
+fn verify_frame_checksum(frame: &[u8], custom: &CustomConfig) -> (bool, Vec<u8>, Vec<u8>) {
+    let n = match custom.checksum_kind {
+        ChecksumKind::Crc16 => 2,
+        ChecksumKind::Crc32 => 4,
+        ChecksumKind::Sum8 => 1,
+    };
+    let data_len = frame.len().saturating_sub(n);
+    let data = &frame[..data_len];
+    let expected = match custom.checksum_kind {
+        ChecksumKind::Crc16 => {
+            let crc = crate::modbus::crc16(data);
+            if custom.checksum_big_endian {
+                crc.to_be_bytes().to_vec()
+            } else {
+                crc.to_le_bytes().to_vec()
+            }
+        }
+        ChecksumKind::Crc32 => {
+            let crc = crc32(data);
+            if custom.checksum_big_endian {
+                crc.to_be_bytes().to_vec()
+            } else {
+                crc.to_le_bytes().to_vec()
+            }
+        }
+        ChecksumKind::Sum8 => vec![data.iter().fold(0u8, |acc, b| acc.wrapping_add(*b))],
+    };
+    let actual = frame[data_len..].to_vec();
+    // 帧长不足校验字节 + 至少 1 字节数据时一律视为失败
+    let ok = frame.len() >= n + 1 && actual == expected;
+    (ok, expected, actual)
+}
+
 /// 把缓冲对齐到帧头：找到则丢弃前面的垃圾；找不到则保留可能被截断的帧头尾部。
 fn align_to_header(buf: &mut Vec<u8>, header: &[u8]) -> bool {
     if header.is_empty() {
@@ -500,6 +534,24 @@ impl Session {
         if frame_bytes.is_empty() {
             return;
         }
+        let mut checksum_failed = false;
+        if self.custom.checksum_enabled {
+            let (ok, expected, actual) = verify_frame_checksum(frame_bytes, &self.custom);
+            if !ok {
+                self.push_note(
+                    format!(
+                        "自定义帧校验失败: 期望 {}, 实际 {}",
+                        format_hex_inline(&expected),
+                        format_hex_inline(&actual)
+                    ),
+                    EntryKind::Error,
+                );
+                if self.custom.checksum_drop {
+                    return;
+                }
+                checksum_failed = true;
+            }
+        }
         let text = decode_text(payload, self.encoding);
         if text.trim().is_empty() {
             return;
@@ -519,7 +571,12 @@ impl Session {
         };
         let fields = extract_fields(&text, &self.custom_compiled);
         let report_id = self.custom_report_id;
-        self.push_entry_ex(EntryKind::Rx, frame_bytes.to_vec(), report_id, highlighted);
+        self.push_entry_ex(
+            EntryKind::Rx,
+            frame_bytes.to_vec(),
+            report_id,
+            highlighted || checksum_failed,
+        );
         if !fields.is_empty() {
             let summary = fields
                 .iter()

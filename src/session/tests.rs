@@ -388,7 +388,123 @@
         assert_eq!(cfg.length_offset, 0);
         assert_eq!(cfg.length_adjust, 0);
         assert_eq!(cfg.fixed_length, 8);
+        assert!(!cfg.checksum_enabled);
+        assert_eq!(cfg.checksum_kind, ChecksumKind::Crc16);
+        assert!(!cfg.checksum_big_endian);
+        assert!(cfg.checksum_drop);
         assert!(cfg.header.is_empty() && cfg.footer.is_empty());
+    }
+
+    #[test]
+    fn custom_checksum_validates_and_handles_mismatch() {
+        fn make_frame(data: &[u8], kind: ChecksumKind, big_endian: bool) -> Vec<u8> {
+            let mut frame = data.to_vec();
+            match kind {
+                ChecksumKind::Crc16 => {
+                    let crc = crate::modbus::crc16(data);
+                    if big_endian {
+                        frame.extend_from_slice(&crc.to_be_bytes());
+                    } else {
+                        frame.extend_from_slice(&crc.to_le_bytes());
+                    }
+                }
+                ChecksumKind::Crc32 => {
+                    let crc = crc32(data);
+                    if big_endian {
+                        frame.extend_from_slice(&crc.to_be_bytes());
+                    } else {
+                        frame.extend_from_slice(&crc.to_le_bytes());
+                    }
+                }
+                ChecksumKind::Sum8 => {
+                    frame.push(data.iter().fold(0u8, |acc, b| acc.wrapping_add(*b)));
+                }
+            }
+            frame
+        }
+
+        let cases = [
+            (ChecksumKind::Crc16, false),
+            (ChecksumKind::Crc16, true),
+            (ChecksumKind::Crc32, false),
+            (ChecksumKind::Crc32, true),
+            (ChecksumKind::Sum8, false),
+        ];
+        for (kind, big_endian) in cases {
+            let mut session = Session::new(1, "测试".to_string());
+            session.protocol = Protocol::Custom;
+            session.custom.frame_mode = FrameMode::FixedLength;
+            session.custom.checksum_enabled = true;
+            session.custom.checksum_kind = kind;
+            session.custom.checksum_big_endian = big_endian;
+            session.custom.checksum_drop = true;
+            session.custom.rules = vec![CustomRule {
+                name: "值".to_string(),
+                pattern: r"V=(-?\d+)".to_string(),
+            }];
+            session.apply_custom_rules();
+
+            let good = make_frame(b"V=12", kind, big_endian);
+            session.custom.fixed_length = good.len() as u32;
+            session.on_rx(good, None);
+            assert_eq!(
+                session.rows[0].kind,
+                EntryKind::Rx,
+                "kind={kind:?} be={big_endian}"
+            );
+            assert!(!session.rows.iter().any(|row| row.kind == EntryKind::Error));
+            assert!(session.rows.iter().any(|row| row.text.contains("值=12")));
+            assert_eq!(
+                session.custom_last_fields,
+                vec![("值".to_string(), "12".to_string())]
+            );
+
+            // 篡改最后一个字节：校验失败，丢弃帧并记录错误提示
+            let mut bad = make_frame(b"V=12", kind, big_endian);
+            *bad.last_mut().unwrap() ^= 0xFF;
+            session.clear_log();
+            session.custom_last_fields.clear();
+            session.on_rx(bad, None);
+            assert_eq!(session.rows.len(), 1, "kind={kind:?} be={big_endian}");
+            assert_eq!(session.rows[0].kind, EntryKind::Error);
+            assert!(session.rows[0].text.contains("自定义帧校验失败: 期望"));
+            assert!(session.rows[0].text.contains("实际"));
+            assert!(session.custom_last_fields.is_empty());
+        }
+
+        // 不丢弃时保留 RX 行并高亮，仍解析字段
+        let mut session = Session::new(1, "测试".to_string());
+        session.protocol = Protocol::Custom;
+        session.custom.frame_mode = FrameMode::FixedLength;
+        session.custom.checksum_enabled = true;
+        session.custom.checksum_kind = ChecksumKind::Crc16;
+        session.custom.checksum_drop = false;
+        session.custom.rules = vec![CustomRule {
+            name: "值".to_string(),
+            pattern: r"V=(-?\d+)".to_string(),
+        }];
+        session.apply_custom_rules();
+        let mut bad = make_frame(b"V=12", ChecksumKind::Crc16, false);
+        *bad.last_mut().unwrap() ^= 0xFF;
+        session.custom.fixed_length = bad.len() as u32;
+        session.on_rx(bad, None);
+        assert_eq!(session.rows.len(), 3);
+        assert_eq!(session.rows[0].kind, EntryKind::Error);
+        assert_eq!(session.rows[1].kind, EntryKind::Rx);
+        assert!(session.rows[1].highlight);
+        assert!(session.rows[2].text.contains("值=12"));
+        assert_eq!(
+            session.custom_last_fields,
+            vec![("值".to_string(), "12".to_string())]
+        );
+
+        // 帧长不足校验字节 + 1 时也视为失败
+        session.clear_log();
+        session.custom.checksum_drop = true;
+        session.custom.fixed_length = 1;
+        session.on_rx(b"V".to_vec(), None);
+        assert_eq!(session.rows.len(), 1);
+        assert_eq!(session.rows[0].kind, EntryKind::Error);
     }
 
     #[test]

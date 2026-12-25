@@ -87,6 +87,13 @@ pub struct CustomConfig {
     pub length_adjust: i32,
     /// 固定帧长（字节）。
     pub fixed_length: u32,
+    /// 是否校验整帧末尾的校验字节（位于 frame_bytes 最后 N 字节）。
+    pub checksum_enabled: bool,
+    pub checksum_kind: ChecksumKind,
+    /// 仅影响 CRC16/CRC32：false 小端，true 大端。
+    pub checksum_big_endian: bool,
+    /// 校验失败时丢弃帧；false 则保留帧并高亮。
+    pub checksum_drop: bool,
     /// 关键字过滤/高亮，逗号或空白分隔；非空时只显示包含任一关键字的帧。
     pub keywords: String,
     /// 送入波形的字段名；留空则取第一个能解析为数字的字段。
@@ -106,6 +113,10 @@ impl Default for CustomConfig {
             length_big_endian: false,
             length_adjust: 0,
             fixed_length: 8,
+            checksum_enabled: false,
+            checksum_kind: ChecksumKind::Crc16,
+            checksum_big_endian: false,
+            checksum_drop: true,
             keywords: String::new(),
             plot_field: String::new(),
             rules: vec![CustomRule {
@@ -236,11 +247,17 @@ pub fn image_pixel_rgb(frame: &[u8], format: ImageFormat, pixel: usize) -> Optio
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ChecksumKind {
     Crc16,
     Crc32,
     Sum8,
+}
+
+impl Default for ChecksumKind {
+    fn default() -> Self {
+        Self::Crc16
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
