@@ -569,9 +569,9 @@ pub(crate) fn log_ui(ui: &mut Ui<'_>, session: &mut Session, pending_import: &mu
                     scroll_drag = None;
                 }
 
-                // 滚轮滚动（正值为向下）
+                // 滚轮滚动：cpui 的 scroll 已是逻辑像素且向下为正，直接加到 scroll_y
                 if inside && input_scroll != 0.0 {
-                    scroll_y = (scroll_y - input_scroll * 40.0).clamp(0.0, max_scroll);
+                    scroll_y = (scroll_y + input_scroll).clamp(0.0, max_scroll);
                     if scroll_y < max_scroll - 0.5 {
                         auto_scroll = false;
                     }
