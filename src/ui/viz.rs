@@ -286,7 +286,11 @@ pub(crate) fn values_ui(ui: &mut Ui<'_>, session: &mut Session) {
         });
 }
 
-pub(crate) fn spectrum_ui(ui: &mut Ui<'_>, session: &mut Session) {
+pub(crate) fn spectrum_ui(
+    ui: &mut Ui<'_>,
+    session: &mut Session,
+    pending_export_spectrum: &mut Option<usize>,
+) {
     let samples: Vec<f32> = session.wave.samples().iter().copied().collect();
     let (bins, n) = magnitude_spectrum_window(&samples, 512, session.spectrum_window);
     let log_scale = session.spectrum_log;
@@ -322,6 +326,20 @@ pub(crate) fn spectrum_ui(ui: &mut Ui<'_>, session: &mut Session) {
                 .tooltip("以 dB 刻度显示幅度（0 ~ -60dB）");
             if ui.button("清空").small().clicked() {
                 session.wave.clear();
+            }
+            if ui
+                .button("导出 CSV")
+                .small()
+                .tooltip("把当前频谱数据导出为 CSV 文件")
+                .clicked()
+            {
+                *pending_export_spectrum = Some(session.id);
+                ui.show_file_dialog(
+                    "export_spectrum_csv",
+                    FileDialog::save_file()
+                        .filter("CSV 文件", &["csv"])
+                        .file_name("spectrum.csv"),
+                );
             }
             if bins.len() < 2 {
                 ui.text("需要至少 4 个数值样本").text_sm().muted();
@@ -374,6 +392,24 @@ pub(crate) fn spectrum_ui(ui: &mut Ui<'_>, session: &mut Session) {
             previous = Some((x, y));
         }
         let font = Font::ui(11.0);
+        if let Some(bin) = peak_bin.filter(|&b| b >= 1 && b < bins.len()) {
+            let x = (bin - 1) as f32 * step_x + step_x * 0.5;
+            p.line((x, 8.0), (x, h - 8.0), 1.0, theme.warning);
+            let raw = (bins[bin] / max_mag).clamp(0.0, 1.0);
+            let value = if log_scale {
+                let db = 20.0 * (raw + 1e-6).log10();
+                ((db + 60.0) / 60.0).clamp(0.0, 1.0)
+            } else {
+                raw
+            };
+            let y = h - 8.0 - value * (h - 24.0);
+            p.circle((x, y), 3.0, 1.5, theme.warning);
+            let hz = bin as f32 * sample_rate as f32 / n as f32;
+            let label = format!("峰值 {:.1} Hz", hz);
+            let text_w = p.measure(font, &label);
+            let text_x = (x + 6.0).min(w - text_w - 4.0).max(4.0);
+            p.text(font, (text_x, 8.0), label, theme.warning);
+        }
         p.text(font, (8.0, h - 16.0), "0 Hz", theme.muted_foreground);
         p.text(
             font,

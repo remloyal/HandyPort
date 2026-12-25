@@ -117,6 +117,22 @@ impl Session {
         out
     }
 
+    /// 导出当前频谱数据为 CSV（频率 Hz 与幅度，带 UTF-8 BOM）。
+    pub fn export_spectrum_csv(&self) -> String {
+        let samples: Vec<f32> = self.wave.samples().iter().copied().collect();
+        let (bins, n) =
+            crate::spectrum::magnitude_spectrum_window(&samples, 512, self.spectrum_window);
+        let mut out = String::with_capacity(bins.len() * 32 + 32);
+        out.push('\u{feff}');
+        out.push_str("频率(Hz),幅度\r\n");
+        let rate = self.sample_rate_hz as f32;
+        for (bin, &magnitude) in bins.iter().enumerate() {
+            let hz = bin as f32 * rate / n as f32;
+            out.push_str(&format!("{},{}\r\n", csv_number(hz), csv_number(magnitude)));
+        }
+        out
+    }
+
     pub fn clear_image(&mut self) {
         self.image_buf.clear();
         self.image_frame.clear();

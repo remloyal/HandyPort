@@ -124,6 +124,33 @@ impl Session {
         Ok(self.rows.len())
     }
 
+    /// 导出当前日志为 CSV（带 UTF-8 BOM，便于 Excel 识别中文）。
+    pub fn export_log_csv(&self) -> String {
+        let mut out = String::with_capacity(self.rows.len() * 64 + 64);
+        out.push('\u{feff}');
+        out.push_str("序号,类型,内容\r\n");
+        for (index, row) in self.rows.iter().enumerate() {
+            let kind = match row.kind {
+                EntryKind::Rx => "RX",
+                EntryKind::Tx => "TX",
+                EntryKind::Note => "提示",
+                EntryKind::Error => "错误",
+            };
+            out.push_str(&format!(
+                "{},{},{}\r\n",
+                index + 1,
+                kind,
+                csv_escape(&row.text)
+            ));
+        }
+        out
+    }
+
+    pub fn save_log_csv(&self, path: &Path) -> Result<usize, String> {
+        std::fs::write(path, self.export_log_csv().as_bytes()).map_err(|e| e.to_string())?;
+        Ok(self.rows.len())
+    }
+
     /// 当前显示日志的纯文本（保存与一键上传共用）。
     pub fn export_log_text(&self) -> String {
         let mut out = String::with_capacity(self.rows.iter().map(|r| r.text.len() + 2).sum());

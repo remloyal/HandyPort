@@ -9,6 +9,7 @@ pub(crate) fn receive_toolbar_ui(
     session: &mut Session,
     pending_save: &mut Option<usize>,
     pending_html: &mut Option<usize>,
+    pending_log_csv: &mut Option<usize>,
     share: &mut Option<LogShare>,
     upload_url: &mut String,
 ) {
@@ -98,6 +99,20 @@ pub(crate) fn receive_toolbar_ui(
                     FileDialog::save_file()
                         .filter("HTML 网页", &["html", "htm"])
                         .file_name("serial_log.html"),
+                );
+            }
+            if ui
+                .button("CSV")
+                .small()
+                .tooltip("导出当前日志为 CSV 文件")
+                .clicked()
+            {
+                *pending_log_csv = Some(session.id);
+                ui.show_file_dialog(
+                    "export_log_csv",
+                    FileDialog::save_file()
+                        .filter("CSV 文件", &["csv"])
+                        .file_name("serial_log.csv"),
                 );
             }
             if ui

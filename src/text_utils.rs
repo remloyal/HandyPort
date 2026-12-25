@@ -155,6 +155,15 @@ pub(crate) fn crc32(data: &[u8]) -> u32 {
     !crc
 }
 
+/// CSV 字段转义：含逗号、引号或换行时用双引号包裹并翻倍内部引号。
+pub(crate) fn csv_escape(text: &str) -> String {
+    if text.contains(|ch: char| matches!(ch, ',' | '"' | '\r' | '\n')) {
+        format!("\"{}\"", text.replace('"', "\"\""))
+    } else {
+        text.to_string()
+    }
+}
+
 pub(crate) fn csv_number(value: f32) -> String {
     let mut text = format!("{value:.6}");
     if text.contains('.') {

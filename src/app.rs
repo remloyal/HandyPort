@@ -57,8 +57,10 @@ pub struct App {
     wake: WakeSlot,
     pending_save: Option<usize>,
     pending_export_html: Option<usize>,
+    pending_export_log_csv: Option<usize>,
     pending_send_file: Option<usize>,
     pending_export_csv: Option<usize>,
+    pending_export_spectrum: Option<usize>,
     pending_export_image: Option<usize>,
     pending_import: Option<usize>,
     share: Option<LogShare>,
@@ -326,8 +328,10 @@ impl Default for App {
             wake: Arc::new(Mutex::new(None)),
             pending_save: None,
             pending_export_html: None,
+            pending_export_log_csv: None,
             pending_send_file: None,
             pending_export_csv: None,
+            pending_export_spectrum: None,
             pending_export_image: None,
             pending_import: None,
             share: None,
@@ -672,6 +676,7 @@ impl App {
         let wake = &self.wake;
         let pending_save = &mut self.pending_save;
         let pending_export_html = &mut self.pending_export_html;
+        let pending_export_log_csv = &mut self.pending_export_log_csv;
         let share = &mut self.share;
         let history = &mut self.send_history;
         let upload_url = &mut self.upload_url;
@@ -679,6 +684,7 @@ impl App {
         let send_collapsed = &mut self.send_collapsed;
         let pending_send_file = &mut self.pending_send_file;
         let pending_export_csv = &mut self.pending_export_csv;
+        let pending_export_spectrum = &mut self.pending_export_spectrum;
         let pending_export_image = &mut self.pending_export_image;
         let pending_import = &mut self.pending_import;
         let session = &mut self.sessions[idx];
@@ -729,10 +735,18 @@ impl App {
             VizMode::Off => log_ui(ui, session, pending_import),
             VizMode::Curve => curve_ui(ui, session, pending_export_csv),
             VizMode::Values => values_ui(ui, session),
-            VizMode::Spectrum => spectrum_ui(ui, session),
+            VizMode::Spectrum => spectrum_ui(ui, session, pending_export_spectrum),
             VizMode::Image => image_ui(ui, session, pending_export_image),
         }
-        receive_toolbar_ui(ui, session, pending_save, pending_export_html, share, upload_url);
+        receive_toolbar_ui(
+            ui,
+            session,
+            pending_save,
+            pending_export_html,
+            pending_export_log_csv,
+            share,
+            upload_url,
+        );
         if session.protocol == Protocol::Custom {
             custom_ui(ui, session);
         }
@@ -900,6 +914,31 @@ impl cpui::App for App {
             }
         }
 
+        // 导出日志 CSV 对话框返回
+        let log_csv_path = ui
+            .file_dialog_result("export_log_csv")
+            .and_then(|paths| paths.first().cloned());
+        if let Some(path) = log_csv_path {
+            if let Some(id) = self.pending_export_log_csv.take() {
+                if let Some(session) = self.sessions.iter_mut().find(|s| s.id == id) {
+                    match session.save_log_csv(&path) {
+                        Ok(count) => {
+                            session.push_note(
+                                format!("日志已导出 CSV: {}（{count} 行）", path.display()),
+                                EntryKind::Note,
+                            );
+                            session.toast = Some(format!("日志 CSV 已导出（{count} 行）"));
+                        }
+                        Err(e) => {
+                            let message = format!("导出日志 CSV 失败: {e}");
+                            session.push_note(message.clone(), EntryKind::Error);
+                            session.toast = Some(message);
+                        }
+                    }
+                }
+            }
+        }
+
         // 发送文件对话框返回
         let send_file_path = ui
             .file_dialog_result("send_file")
@@ -951,6 +990,33 @@ impl cpui::App for App {
                         }
                         Err(e) => {
                             let message = format!("导出 CSV 失败: {e}");
+                            session.last_error = Some(message.clone());
+                            session.toast = Some(message.clone());
+                            session.push_note(message, EntryKind::Error);
+                        }
+                    }
+                }
+            }
+        }
+
+        // 频谱 CSV 导出对话框返回
+        let spectrum_path = ui
+            .file_dialog_result("export_spectrum_csv")
+            .and_then(|paths| paths.first().cloned());
+        if let Some(path) = spectrum_path {
+            if let Some(id) = self.pending_export_spectrum.take() {
+                if let Some(session) = self.sessions.iter_mut().find(|s| s.id == id) {
+                    let text = session.export_spectrum_csv();
+                    match std::fs::write(&path, text.as_bytes()) {
+                        Ok(()) => {
+                            session.push_note(
+                                format!("频谱数据已导出: {}", path.display()),
+                                EntryKind::Note,
+                            );
+                            session.toast = Some("频谱数据已导出 CSV".to_string());
+                        }
+                        Err(e) => {
+                            let message = format!("导出频谱 CSV 失败: {e}");
                             session.last_error = Some(message.clone());
                             session.toast = Some(message.clone());
                             session.push_note(message, EntryKind::Error);

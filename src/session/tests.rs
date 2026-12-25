@@ -469,6 +469,61 @@
     }
 
     #[test]
+    fn csv_escape_handles_special_chars() {
+        assert_eq!(csv_escape("plain text"), "plain text");
+        assert_eq!(csv_escape("a,b"), "\"a,b\"");
+        assert_eq!(csv_escape("say \"hi\""), "\"say \"\"hi\"\"\"");
+        assert_eq!(csv_escape("a\nb"), "\"a\nb\"");
+        assert_eq!(csv_escape("a\r\nb"), "\"a\r\nb\"");
+    }
+
+    #[test]
+    fn exports_log_csv_with_bom_and_escaped_rows() {
+        let mut session = Session::new(1, "测试".to_string());
+        session.show_time = false;
+        session.push_entry(EntryKind::Rx, b"a,b".to_vec(), None);
+        session.push_entry(EntryKind::Tx, b"hi".to_vec(), None);
+        session.push_note("提示, \"quoted\"", EntryKind::Note);
+        session.push_note("出错了", EntryKind::Error);
+        let csv = session.export_log_csv();
+        assert!(csv.starts_with('\u{feff}'));
+        let lines: Vec<&str> = csv.trim_end_matches("\r\n").split("\r\n").collect();
+        assert_eq!(lines[0], "\u{feff}序号,类型,内容");
+        assert_eq!(lines.len(), 5);
+        assert_eq!(lines[1], "1,RX,\"RX  a,b\"");
+        assert_eq!(lines[2], "2,TX,TX  hi");
+        assert_eq!(lines[3], "3,提示,\"提示  提示, \"\"quoted\"\"\"");
+        assert_eq!(lines[4], "4,错误,错误  出错了");
+    }
+
+    #[test]
+    fn exports_spectrum_csv_header_and_bins() {
+        let mut session = Session::new(1, "测试".to_string());
+        session.sample_rate_hz = 800;
+        for _ in 0..8 {
+            session.wave.push(1.0);
+        }
+        let csv = session.export_spectrum_csv();
+        assert!(csv.starts_with('\u{feff}'));
+        let lines: Vec<&str> = csv.trim_end_matches("\r\n").split("\r\n").collect();
+        assert_eq!(lines[0], "\u{feff}频率(Hz),幅度");
+        let samples: Vec<f32> = session.wave.samples().iter().copied().collect();
+        let (bins, n) =
+            crate::spectrum::magnitude_spectrum_window(&samples, 512, session.spectrum_window);
+        assert_eq!(bins.len(), 4);
+        assert_eq!(n, 8);
+        assert_eq!(lines.len(), bins.len() + 1);
+        for (bin, &magnitude) in bins.iter().enumerate() {
+            let hz = bin as f32 * session.sample_rate_hz as f32 / n as f32;
+            assert_eq!(
+                lines[bin + 1],
+                format!("{},{}", csv_number(hz), csv_number(magnitude))
+            );
+        }
+        assert!(lines[2].starts_with("100,"));
+    }
+
+    #[test]
     fn log_search_filter_and_state_roundtrip() {
         let mut session = Session::new(1, "测试".to_string());
         session.push_entry(EntryKind::Rx, b"voltage 3.3".to_vec(), None);
