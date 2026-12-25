@@ -54,12 +54,39 @@ pub struct CustomRule {
     pub pattern: String,
 }
 
-/// 自定义解析配置：按分隔符拆帧，正则提取字段，关键字过滤/高亮，字段数值送入波形。
+/// 自定义解析的拆帧方式。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum FrameMode {
+    /// 按分隔符拆帧。
+    #[default]
+    Separator,
+    /// 按帧头/帧尾拆帧。
+    HeaderFooter,
+    /// 按帧内长度字段拆帧。
+    LengthField,
+    /// 每帧固定字节数。
+    FixedLength,
+}
+
+/// 自定义解析配置：按所选方式拆帧，正则提取字段，关键字过滤/高亮，字段数值送入波形。
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CustomConfig {
+    pub frame_mode: FrameMode,
     /// 帧分隔符文本，支持 `\n` `\r` `\t` `\0` `\\` `\xNN` 转义；留空表示每次接收为一段。
     pub frame_sep: String,
+    /// 帧头与帧尾，HEX 文本（如 `AA 55`），用于帧头帧尾/长度字段模式。
+    pub header: String,
+    pub footer: String,
+    /// 长度字段距帧起始（含帧头）的字节偏移。
+    pub length_offset: u32,
+    /// 长度字段字节数：1、2 或 4。
+    pub length_size: u8,
+    pub length_big_endian: bool,
+    /// 总帧长 = 长度值 + 调整值。
+    pub length_adjust: i32,
+    /// 固定帧长（字节）。
+    pub fixed_length: u32,
     /// 关键字过滤/高亮，逗号或空白分隔；非空时只显示包含任一关键字的帧。
     pub keywords: String,
     /// 送入波形的字段名；留空则取第一个能解析为数字的字段。
@@ -70,7 +97,15 @@ pub struct CustomConfig {
 impl Default for CustomConfig {
     fn default() -> Self {
         Self {
+            frame_mode: FrameMode::Separator,
             frame_sep: "\\n".to_string(),
+            header: String::new(),
+            footer: String::new(),
+            length_offset: 0,
+            length_size: 2,
+            length_big_endian: false,
+            length_adjust: 0,
+            fixed_length: 8,
             keywords: String::new(),
             plot_field: String::new(),
             rules: vec![CustomRule {

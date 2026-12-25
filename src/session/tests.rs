@@ -210,6 +210,151 @@
     }
 
     #[test]
+    fn custom_fixed_length_splits_across_chunks() {
+        let mut session = Session::new(1, "测试".to_string());
+        session.protocol = Protocol::Custom;
+        session.custom.frame_mode = FrameMode::FixedLength;
+        session.custom.fixed_length = 4;
+        session.on_rx(b"AB".to_vec(), None);
+        assert_eq!(session.rows.len(), 0);
+        // 剩余 2 字节再拼出两帧
+        session.on_rx(b"CDEFGH".to_vec(), None);
+        assert_eq!(session.rows.len(), 2);
+        assert!(session.rows[0].text.contains("ABCD"));
+        assert!(session.rows[1].text.contains("EFGH"));
+        // 不足一帧的尾部保留到下次接收
+        session.on_rx(b"XY".to_vec(), None);
+        assert_eq!(session.rows.len(), 2);
+        session.on_rx(b"ZW".to_vec(), None);
+        assert_eq!(session.rows.len(), 3);
+        assert!(session.rows[2].text.contains("XYZW"));
+    }
+
+    #[test]
+    fn custom_header_footer_drops_garbage_and_handles_split_chunks() {
+        let mut session = Session::new(1, "测试".to_string());
+        session.protocol = Protocol::Custom;
+        session.custom.frame_mode = FrameMode::HeaderFooter;
+        session.custom.header = "AA 55".to_string();
+        session.custom.footer = "0D 0A".to_string();
+
+        // 垃圾数据 + 被截断的帧头
+        session.on_rx(b"junk\xAA".to_vec(), None);
+        session.on_rx(b"UOKA\r".to_vec(), None);
+        assert_eq!(session.rows.len(), 0);
+        // 补齐第一帧并紧跟第二帧，末尾再留半个帧头
+        session
+            .on_rx(b"\n\xAA\x55OKB\r\n\xAA".to_vec(), None);
+        assert_eq!(session.rows.len(), 2);
+        assert!(session.rows[0].text.contains("OKA"));
+        assert!(session.rows[1].text.contains("OKB"));
+        // 剩余半个帧头在下次补齐后可继续拆帧
+        session
+            .on_rx(b"\x55OKC\r\n".to_vec(), None);
+        assert_eq!(session.rows.len(), 3);
+        assert!(session.rows[2].text.contains("OKC"));
+    }
+
+    #[test]
+    fn custom_length_field_le_be_adjust_and_resync() {
+        // 小端 + 正调整：长度字段为负载长度 3，adjust=4 得到总帧长 7
+        let mut session = Session::new(1, "测试".to_string());
+        session.protocol = Protocol::Custom;
+        session.custom.frame_mode = FrameMode::LengthField;
+        session.custom.header = "AA 55".to_string();
+        session.custom.length_offset = 2;
+        session.custom.length_size = 2;
+        session.custom.length_big_endian = false;
+        session.custom.length_adjust = 4;
+        session.on_rx(b"junk\xAA\x55\x03\x00OKA".to_vec(), None);
+        assert_eq!(session.rows.len(), 1);
+        assert!(session.rows[0].text.contains("OKA"));
+
+        // 大端 + 负调整：长度字段值 8，adjust=-2 得到总帧长 6
+        let mut session = Session::new(1, "测试".to_string());
+        session.protocol = Protocol::Custom;
+        session.custom.frame_mode = FrameMode::LengthField;
+        session.custom.length_size = 2;
+        session.custom.length_big_endian = true;
+        session.custom.length_adjust = -2;
+        session.on_rx(b"\x00\x08HI".to_vec(), None);
+        assert_eq!(session.rows.len(), 0);
+        session.on_rx(b"!?".to_vec(), None);
+        assert_eq!(session.rows.len(), 1);
+        assert!(session.rows[0].text.contains("HI!?"));
+
+        // 头一帧长度非法（0），丢弃字节后重新对齐帧头并解析后续完整帧
+        let mut session = Session::new(1, "测试".to_string());
+        session.protocol = Protocol::Custom;
+        session.custom.frame_mode = FrameMode::LengthField;
+        session.custom.header = "AA 55".to_string();
+        session.custom.length_offset = 2;
+        session.custom.length_size = 2;
+        session.custom.length_adjust = 0;
+        session
+            .on_rx(b"\xAA\x55\x00\x00\xAA\x55\x06\x00OK".to_vec(), None);
+        assert_eq!(session.rows.len(), 1);
+        assert!(session.rows[0].text.contains("OK"));
+
+        // 总帧长正好等于帧头 + 长度字段（无额外负载）也应被接受
+        let mut session = Session::new(1, "测试".to_string());
+        session.protocol = Protocol::Custom;
+        session.custom.frame_mode = FrameMode::LengthField;
+        session.custom.header = "AA 55".to_string();
+        session.custom.length_offset = 2;
+        session.custom.length_size = 2;
+        session.on_rx(b"\xAA\x55\x05\x00A".to_vec(), None);
+        assert_eq!(session.rows.len(), 1);
+    }
+
+    #[test]
+    fn custom_framing_extracts_payload_only_and_validates_config() {
+        let mut session = Session::new(1, "测试".to_string());
+        session.protocol = Protocol::Custom;
+        session.custom.frame_mode = FrameMode::LengthField;
+        session.custom.header = "AA 55".to_string();
+        session.custom.length_offset = 2;
+        session.custom.length_size = 2;
+        // 总帧长 5：AA 55 + 长度字段 05 00 + 负载 "7"，字段解析不应取到帧头/长度里的数字
+        session.on_rx(b"\xAA\x55\x05\x007".to_vec(), None);
+        assert_eq!(
+            session.custom_last_fields,
+            vec![("数值".to_string(), "7".to_string())]
+        );
+
+        session.custom.frame_mode = FrameMode::HeaderFooter;
+        session.custom.header = "AA 55".to_string();
+        session.custom.footer = "0D 0A".to_string();
+        session.on_rx(b"\xAA\x55T=12\x0D\x0A".to_vec(), None);
+        assert_eq!(
+            session.custom_last_fields,
+            vec![("数值".to_string(), "12".to_string())]
+        );
+
+        session.custom.header = "ZZ".to_string();
+        assert!(custom_frame_config_error(&session.custom).is_some());
+        session.custom.header = String::new();
+        session.custom.footer = String::new();
+        assert!(custom_frame_config_error(&session.custom).is_some());
+        session.custom.footer = "0D 0A".to_string();
+        assert!(custom_frame_config_error(&session.custom).is_none());
+    }
+
+    #[test]
+    fn custom_config_old_json_uses_frame_defaults() {
+        let cfg: CustomConfig = serde_json::from_str(
+            r#"{"frame_sep":"\\n","keywords":"","plot_field":"","rules":[]}"#,
+        )
+        .unwrap();
+        assert_eq!(cfg.frame_mode, FrameMode::Separator);
+        assert_eq!(cfg.length_size, 2);
+        assert_eq!(cfg.length_offset, 0);
+        assert_eq!(cfg.length_adjust, 0);
+        assert_eq!(cfg.fixed_length, 8);
+        assert!(cfg.header.is_empty() && cfg.footer.is_empty());
+    }
+
+    #[test]
     fn custom_invalid_rule_reports_error() {
         let mut session = Session::new(1, "测试".to_string());
         session.custom.rules = vec![CustomRule {

@@ -1,13 +1,14 @@
 use cpui::{FileDialog, Ui};
 
 use crate::session::{
-    ChecksumKind, CustomRule, LineEnding, Session, format_hex_inline,
+    ChecksumKind, CustomRule, FrameMode, LineEnding, Session, custom_frame_config_error,
+    format_hex_inline,
 };
 use crate::storage::SendHistory;
 
 pub(crate) fn custom_ui(ui: &mut Ui<'_>, session: &mut Session) {
     let theme = ui.theme();
-    let mut separator_changed = false;
+    let mut frame_changed = false;
     let mut apply = false;
     ui.row()
         .w_fill()
@@ -16,16 +17,121 @@ pub(crate) fn custom_ui(ui: &mut Ui<'_>, session: &mut Session) {
         .flex_wrap()
         .children(|ui| {
             ui.text("自定义解析").text_sm().muted();
-            ui.text("帧分隔符").text_sm().muted();
+            ui.text("拆帧方式").text_sm().muted();
+            let mode_opts = [
+                (FrameMode::Separator, "分隔符"),
+                (FrameMode::HeaderFooter, "帧头帧尾"),
+                (FrameMode::LengthField, "长度字段"),
+                (FrameMode::FixedLength, "固定长度"),
+            ];
             if ui
-                .text_input(&mut session.custom.frame_sep)
-                .mono()
-                .w(70)
-                .placeholder("\\n")
-                .tooltip("帧分隔符，支持 \\n \\r \\t \\0 \\xNN 转义；留空表示每次接收为一段")
+                .select(&mut session.custom.frame_mode, &mode_opts)
+                .w(104)
+                .tooltip("分隔符：按分隔符拆帧；帧头帧尾：按 HEX 帧头/帧尾拆帧；长度字段：按帧内长度值拆帧；固定长度：每 N 字节一帧")
                 .changed()
             {
-                separator_changed = true;
+                frame_changed = true;
+            }
+            match session.custom.frame_mode {
+                FrameMode::Separator => {
+                    ui.text("帧分隔符").text_sm().muted();
+                    if ui
+                        .text_input(&mut session.custom.frame_sep)
+                        .mono()
+                        .w(70)
+                        .placeholder("\\n")
+                        .tooltip("帧分隔符，支持 \\n \\r \\t \\0 \\xNN 转义；留空表示每次接收为一段")
+                        .changed()
+                    {
+                        frame_changed = true;
+                    }
+                }
+                FrameMode::HeaderFooter => {
+                    ui.text("帧头").text_sm().muted();
+                    if ui
+                        .text_input(&mut session.custom.header)
+                        .mono()
+                        .w(90)
+                        .placeholder("AA 55")
+                        .tooltip("帧头 HEX，字节用空格分隔，如 AA 55；留空表示不限制帧头")
+                        .changed()
+                    {
+                        frame_changed = true;
+                    }
+                    ui.text("帧尾").text_sm().muted();
+                    if ui
+                        .text_input(&mut session.custom.footer)
+                        .mono()
+                        .w(90)
+                        .placeholder("0D 0A")
+                        .tooltip("帧尾 HEX，如 0D 0A；为空时无法判断帧结束，暂不拆帧")
+                        .changed()
+                    {
+                        frame_changed = true;
+                    }
+                }
+                FrameMode::LengthField => {
+                    ui.text("帧头").text_sm().muted();
+                    if ui
+                        .text_input(&mut session.custom.header)
+                        .mono()
+                        .w(90)
+                        .placeholder("AA 55")
+                        .tooltip("帧头 HEX，字节用空格分隔，如 AA 55；留空表示无帧头")
+                        .changed()
+                    {
+                        frame_changed = true;
+                    }
+                    ui.text("长度偏移").text_sm().muted();
+                    if ui
+                        .number_input(&mut session.custom.length_offset, 0..=65_535)
+                        .w(64)
+                        .tooltip("长度字段距帧起始（含帧头）的字节偏移")
+                        .changed()
+                    {
+                        frame_changed = true;
+                    }
+                    ui.text("长度字节").text_sm().muted();
+                    let size_opts = [(1u8, "1"), (2, "2"), (4, "4")];
+                    if ui
+                        .select(&mut session.custom.length_size, &size_opts)
+                        .w(56)
+                        .tooltip("长度字段占用的字节数")
+                        .changed()
+                    {
+                        frame_changed = true;
+                    }
+                    ui.text("端序").text_sm().muted();
+                    let endian_opts = [(false, "小端"), (true, "大端")];
+                    if ui
+                        .select(&mut session.custom.length_big_endian, &endian_opts)
+                        .w(76)
+                        .tooltip("长度字段的字节序")
+                        .changed()
+                    {
+                        frame_changed = true;
+                    }
+                    ui.text("调整").text_sm().muted();
+                    if ui
+                        .number_input(&mut session.custom.length_adjust, -4096..=4096)
+                        .w(72)
+                        .tooltip("总帧长 = 长度字段值 + 调整值；可补偿长度是否含帧头/帧尾或校验")
+                        .changed()
+                    {
+                        frame_changed = true;
+                    }
+                }
+                FrameMode::FixedLength => {
+                    ui.text("帧长").text_sm().muted();
+                    if ui
+                        .number_input(&mut session.custom.fixed_length, 1..=65_536)
+                        .w(72)
+                        .tooltip("每帧固定字节数")
+                        .changed()
+                    {
+                        frame_changed = true;
+                    }
+                }
             }
             ui.text("关键字").text_sm().muted();
             ui.text_input(&mut session.custom.keywords)
@@ -39,6 +145,9 @@ pub(crate) fn custom_ui(ui: &mut Ui<'_>, session: &mut Session) {
                 .clearable();
             if ui.button("应用规则").small().clicked() {
                 apply = true;
+            }
+            if let Some(err) = custom_frame_config_error(&session.custom) {
+                ui.text(err).text_sm().text_color(theme.danger);
             }
             if let Some(err) = &session.custom_rules_error {
                 ui.text(err).text_sm().text_color(theme.danger);
@@ -83,7 +192,7 @@ pub(crate) fn custom_ui(ui: &mut Ui<'_>, session: &mut Session) {
                     pattern: String::new(),
                 });
             }
-            ui.text("按分隔符切帧后逐条应用字段正则；关键字非空时只显示命中帧并高亮")
+            ui.text("按选中方式拆帧后逐条应用字段正则；关键字非空时只显示命中帧并高亮")
                 .text_sm()
                 .muted();
         });
@@ -93,7 +202,7 @@ pub(crate) fn custom_ui(ui: &mut Ui<'_>, session: &mut Session) {
             apply = true;
         }
     }
-    if separator_changed {
+    if frame_changed {
         session.clear_custom_buffer();
     }
     if apply {

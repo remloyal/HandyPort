@@ -1,5 +1,55 @@
 use super::*;
 
+/// 自定义拆帧的缓冲上限与最大帧长。
+const MAX_CUSTOM_BUF: usize = MAX_CUSTOM_FRAME + 64 * 1024;
+const MAX_CUSTOM_FRAME: usize = 1024 * 1024;
+
+/// 按字节序读取长度字段（1/2/4 字节）。
+fn length_value(raw: &[u8], big_endian: bool) -> i64 {
+    match raw.len() {
+        1 => raw[0] as i64,
+        4 => {
+            let bytes = [raw[0], raw[1], raw[2], raw[3]];
+            if big_endian {
+                u32::from_be_bytes(bytes) as i64
+            } else {
+                u32::from_le_bytes(bytes) as i64
+            }
+        }
+        _ => {
+            let bytes = [raw[0], raw[1]];
+            if big_endian {
+                u16::from_be_bytes(bytes) as i64
+            } else {
+                u16::from_le_bytes(bytes) as i64
+            }
+        }
+    }
+}
+
+/// 把缓冲对齐到帧头：找到则丢弃前面的垃圾；找不到则保留可能被截断的帧头尾部。
+fn align_to_header(buf: &mut Vec<u8>, header: &[u8]) -> bool {
+    if header.is_empty() {
+        return true;
+    }
+    match find_subslice(buf, header) {
+        Some(pos) => {
+            if pos > 0 {
+                buf.drain(..pos);
+            }
+            true
+        }
+        None => {
+            let keep = header.len() - 1;
+            if buf.len() > keep {
+                let drop = buf.len() - keep;
+                buf.drain(..drop);
+            }
+            false
+        }
+    }
+}
+
 impl Session {
     pub fn numeric_viz(&self) -> bool {
         matches!(self.viz, VizMode::Curve | VizMode::Values | VizMode::Spectrum)
@@ -275,28 +325,142 @@ impl Session {
 
     pub(crate) fn custom_feed(&mut self, data: Vec<u8>) {
         self.custom_buf.extend_from_slice(&data);
+        match self.custom.frame_mode {
+            FrameMode::Separator => self.custom_feed_separator(),
+            FrameMode::FixedLength => self.custom_feed_fixed(),
+            FrameMode::HeaderFooter => self.custom_feed_header_footer(),
+            FrameMode::LengthField => self.custom_feed_length(),
+        }
+    }
+
+    fn custom_feed_separator(&mut self) {
         let sep = decode_separator(&self.custom.frame_sep, self.encoding);
         if sep.is_empty() {
             let frame = std::mem::take(&mut self.custom_buf);
-            self.custom_frame(&frame);
+            self.custom_frame(&frame, &frame);
             return;
         }
         while let Some(pos) = find_subslice(&self.custom_buf, &sep) {
             let frame: Vec<u8> = self.custom_buf[..pos].to_vec();
             self.custom_buf.drain(..pos + sep.len());
-            self.custom_frame(&frame);
+            self.custom_frame(&frame, &frame);
         }
         if self.custom_buf.len() > 16 * 1024 {
             let frame = std::mem::take(&mut self.custom_buf);
-            self.custom_frame(&frame);
+            self.custom_frame(&frame, &frame);
         }
     }
 
-    pub(crate) fn custom_frame(&mut self, frame_bytes: &[u8]) {
+    /// 固定长度拆帧：不足一帧的尾部保留到下次接收。
+    fn custom_feed_fixed(&mut self) {
+        let size = self.custom.fixed_length.clamp(1, 65_536) as usize;
+        while self.custom_buf.len() >= size {
+            let frame: Vec<u8> = self.custom_buf.drain(..size).collect();
+            self.custom_frame(&frame, &frame);
+        }
+    }
+
+    /// 帧头帧尾拆帧：帧尾为空时无法判断帧结束，只保留缓冲等待配置修正。
+    fn custom_feed_header_footer(&mut self) {
+        let header = parse_hex(&self.custom.header).unwrap_or_default();
+        let footer = parse_hex(&self.custom.footer).unwrap_or_default();
+        if footer.is_empty() {
+            self.trim_custom_buf();
+            return;
+        }
+        loop {
+            if !align_to_header(&mut self.custom_buf, &header) {
+                break;
+            }
+            match find_subslice(&self.custom_buf[header.len()..], &footer) {
+                Some(pos) => {
+                    let payload_end = header.len() + pos;
+                    let end = payload_end + footer.len();
+                    let frame: Vec<u8> = self.custom_buf.drain(..end).collect();
+                    self.custom_frame(&frame, &frame[header.len()..payload_end]);
+                }
+                None => break,
+            }
+        }
+        self.trim_custom_buf();
+    }
+
+    /// 长度字段拆帧：按帧内长度值计算总帧长，长度非法时丢弃字节重新同步。
+    fn custom_feed_length(&mut self) {
+        let header = parse_hex(&self.custom.header).unwrap_or_default();
+        let size = match self.custom.length_size {
+            1 => 1,
+            4 => 4,
+            _ => 2,
+        };
+        let field_start = self.custom.length_offset as usize;
+        let field_end = match field_start.checked_add(size) {
+            Some(end) if end <= MAX_CUSTOM_FRAME => end,
+            _ => {
+                self.custom_buf.clear();
+                return;
+            }
+        };
+        let adjust = self.custom.length_adjust as i64;
+        let mut skip = 0usize;
+        loop {
+            if !header.is_empty() {
+                if skip > 0 {
+                    self.custom_buf.drain(..skip);
+                    skip = 0;
+                }
+                if !align_to_header(&mut self.custom_buf, &header) {
+                    break;
+                }
+            }
+            let available = &self.custom_buf[skip..];
+            if available.len() < field_end {
+                break;
+            }
+            let raw = &available[field_start..field_end];
+            let total = length_value(raw, self.custom.length_big_endian) + adjust;
+            // 总帧长至少覆盖帧头与长度字段（length_offset 已含帧头）
+            let min_len = header.len().max(field_end) as i64;
+            if total < min_len || total > MAX_CUSTOM_FRAME as i64 {
+                if header.is_empty() {
+                    skip += 1;
+                    if skip >= self.custom_buf.len() {
+                        break;
+                    }
+                } else {
+                    // 有帧头时丢弃首字节，下轮重新对齐帧头
+                    self.custom_buf.remove(0);
+                }
+                continue;
+            }
+            let total = total as usize;
+            if available.len() < total {
+                break;
+            }
+            let frame = self.custom_buf[skip..skip + total].to_vec();
+            let payload_start = field_end.max(header.len()).min(frame.len());
+            self.custom_buf.drain(..skip + total);
+            skip = 0;
+            self.custom_frame(&frame, &frame[payload_start..]);
+        }
+        if skip > 0 {
+            self.custom_buf.drain(..skip);
+        }
+        self.trim_custom_buf();
+    }
+
+    fn trim_custom_buf(&mut self) {
+        if self.custom_buf.len() > MAX_CUSTOM_BUF {
+            let drop = self.custom_buf.len() - MAX_CUSTOM_BUF;
+            self.custom_buf.drain(..drop);
+        }
+    }
+
+    pub(crate) fn custom_frame(&mut self, frame_bytes: &[u8], payload: &[u8]) {
         if frame_bytes.is_empty() {
             return;
         }
-        let text = decode_text(frame_bytes, self.encoding);
+        let text = decode_text(payload, self.encoding);
         if text.trim().is_empty() {
             return;
         }

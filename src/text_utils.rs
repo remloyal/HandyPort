@@ -4,7 +4,9 @@ use chrono::{Local, TimeZone, Utc};
 use encoding_rs::GBK;
 use regex::Regex;
 
-use crate::session_types::{CustomRule, EncodingKind, HighlightColor, HighlightRule};
+use crate::session_types::{
+    CustomConfig, CustomRule, EncodingKind, FrameMode, HighlightColor, HighlightRule,
+};
 use crate::waveform::Waveform;
 
 pub const DEFAULT_TIME_FORMAT: &str = "%Y-%m-%d %H:%M:%S%.3f";
@@ -411,6 +413,40 @@ pub(crate) fn find_image_end(buf: &[u8], jpeg: bool) -> Option<usize> {
         find_subslice(buf, b"IEND").map(|pos| pos + 8).filter(|end| *end <= buf.len())
 
     }
+}
+
+/// 校验自定义拆帧配置，返回用户可读的错误提示。
+pub(crate) fn custom_frame_config_error(cfg: &CustomConfig) -> Option<String> {
+    let header_used = matches!(
+        cfg.frame_mode,
+        FrameMode::HeaderFooter | FrameMode::LengthField
+    );
+    if header_used && !cfg.header.trim().is_empty() && parse_hex(&cfg.header).is_err() {
+        return Some("帧头 HEX 格式错误".to_string());
+    }
+    match cfg.frame_mode {
+        FrameMode::HeaderFooter => {
+            if cfg.footer.trim().is_empty() {
+                return Some("帧尾为空，无法拆帧".to_string());
+            }
+            if parse_hex(&cfg.footer).is_err() {
+                return Some("帧尾 HEX 格式错误".to_string());
+            }
+        }
+        FrameMode::FixedLength if cfg.fixed_length == 0 => {
+            return Some("帧长必须大于 0".to_string());
+        }
+        FrameMode::LengthField => {
+            if !matches!(cfg.length_size, 1 | 2 | 4) {
+                return Some("长度字节只能是 1、2 或 4".to_string());
+            }
+            if (cfg.length_offset as usize).saturating_add(cfg.length_size as usize) > 1024 * 1024 {
+                return Some("长度偏移过大".to_string());
+            }
+        }
+        _ => {}
+    }
+    None
 }
 
 /// 转义 HTML 特殊字符，用于日志导出。
