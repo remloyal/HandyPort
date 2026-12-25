@@ -334,10 +334,24 @@ pub(crate) fn send_ui(
                         ui.open_dialog("commands");
                     }
                     ui.vertical_separator();
+                    if ui
+                        .button(tr("模板", "Templates"))
+                        .small()
+                        .tooltip(tr(
+                            "发送文本模板，支持日期/时间/计数等变量",
+                            "Send text templates with date/time/count variables",
+                        ))
+                        .clicked()
+                    {
+                        ui.open_dialog("send_templates");
+                    }
                     let tools = ui
                         .button(tr("工具", "Tools"))
                         .small()
-                        .tooltip(tr("文本与校验工具", "Text and checksum tools"))
+                        .tooltip(tr(
+                            "文本、校验与扩展工具",
+                            "Text, checksum and extra tools",
+                        ))
                         .response();
                     let _ = ui.popover(&tools).children(|ui| {
                         if ui
@@ -408,40 +422,28 @@ pub(crate) fn send_ui(
                             *pending_send_file = Some(session.id);
                             ui.show_file_dialog("send_file", FileDialog::open_file());
                         }
+                        ui.menu_separator();
+                        if ui
+                            .menu_item(tr("自动应答", "Auto Reply"))
+                            .description(tr(
+                                "配置收到匹配内容时自动发送的回复规则",
+                                "Configure rules that auto-send replies when received data matches",
+                            ))
+                            .clicked()
+                        {
+                            ui.open_dialog("auto_reply");
+                        }
+                        if ui
+                            .menu_item(tr("脚本", "Script"))
+                            .description(tr(
+                                "用 Lua 脚本在收发数据时做转换/自动回复",
+                                "Use Lua scripts to transform/auto-reply on send and receive",
+                            ))
+                            .clicked()
+                        {
+                            ui.open_dialog("script");
+                        }
                     });
-                    if ui
-                        .button(tr("自动应答", "Auto Reply"))
-                        .small()
-                        .tooltip(tr(
-                            "配置收到匹配内容时自动发送的回复规则",
-                            "Configure rules that auto-send replies when received data matches",
-                        ))
-                        .clicked()
-                    {
-                        ui.open_dialog("auto_reply");
-                    }
-                    if ui
-                        .button(tr("脚本", "Script"))
-                        .small()
-                        .tooltip(tr(
-                            "用 Lua 脚本在收发数据时做转换/自动回复",
-                            "Use Lua scripts to transform/auto-reply on send and receive",
-                        ))
-                        .clicked()
-                    {
-                        ui.open_dialog("script");
-                    }
-                    if ui
-                        .button(tr("模板", "Templates"))
-                        .small()
-                        .tooltip(tr(
-                            "发送文本模板，支持日期/时间/计数等变量",
-                            "Send text templates with date/time/count variables",
-                        ))
-                        .clicked()
-                    {
-                        ui.open_dialog("send_templates");
-                    }
                     let file_status = session
                         .file_sending_name
                         .clone()
@@ -499,6 +501,7 @@ pub(crate) fn send_ui(
                         .w(100)
                         .tooltip(tr("发送时追加的行尾", "Line ending appended when sending"));
 
+                    ui.vertical_separator();
                     let entries = history.entries();
                     let mut options: Vec<(usize, String)> = Vec::with_capacity(entries.len() + 1);
                     options.push((0, tr("历史记录", "History").to_string()));

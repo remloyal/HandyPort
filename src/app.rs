@@ -6,7 +6,8 @@ use std::time::{Duration, Instant};
 use cpui::{Appearance, FileDialog, IconName, Key, KeyCode, Shortcut, Ui};
 
 use crate::session::{
-    DEFAULT_TIME_FORMAT, EntryKind, Kind, Protocol, Session, Status, VizMode, is_valid_time_format,
+    DEFAULT_TIME_FORMAT, EntryKind, FrameMode, Kind, Protocol, Session, Status, VizMode,
+    is_valid_time_format,
 };
 use crate::i18n::{self, Language, tr};
 use crate::share::LogShare;
@@ -188,6 +189,63 @@ pub(crate) fn color_to_hex(color: cpui::Color) -> String {
         byte(color.g),
         byte(color.b)
     )
+}
+
+/// 协议面板标题旁的当前配置简述。
+fn protocol_summary(session: &Session) -> String {
+    match session.protocol {
+        Protocol::ModbusRtu => {
+            let build = &session.modbus_build;
+            format!(
+                "FC {:02X} · {} {} · {} {} · {} {} · {} {}",
+                build.fc,
+                tr("从机", "Slave"),
+                build.addr,
+                tr("起始", "Start"),
+                build.start,
+                tr("数量", "Count"),
+                build.quantity,
+                tr("循环", "Loop"),
+                if session.modbus_poll {
+                    tr("开", "On")
+                } else {
+                    tr("关", "Off")
+                }
+            )
+        }
+        Protocol::Custom => {
+            let custom = &session.custom;
+            let frame = match custom.frame_mode {
+                FrameMode::Separator => format!(
+                    "{} {}",
+                    tr("分隔符", "Delimiter"),
+                    if custom.frame_sep.is_empty() {
+                        tr("空", "empty")
+                    } else {
+                        custom.frame_sep.as_str()
+                    }
+                ),
+                FrameMode::HeaderFooter => tr("帧头帧尾", "Header/Footer").to_string(),
+                FrameMode::LengthField => tr("长度字段", "Length Field").to_string(),
+                FrameMode::FixedLength => {
+                    format!("{} {} B", tr("固定长度", "Fixed Length"), custom.fixed_length)
+                }
+            };
+            format!(
+                "{} · {} {} · {} {}",
+                frame,
+                tr("规则", "Rules"),
+                custom.rules.len(),
+                tr("校验", "Checksum"),
+                if custom.checksum_enabled {
+                    tr("开", "On")
+                } else {
+                    tr("关", "Off")
+                }
+            )
+        }
+        Protocol::Raw => String::new(),
+    }
 }
 
 fn styled_theme(dark: bool, accent: &str, accent_hex: &str) -> cpui::Theme {
@@ -991,6 +1049,7 @@ impl App {
     }
 
     fn session_ui(&mut self, ui: &mut Ui<'_>, idx: usize) {
+
         let ports = &mut self.ports;
         let hid = &mut self.hid;
         let wake = &self.wake;
@@ -1019,26 +1078,26 @@ impl App {
 
         ui.row().w_fill().gap(8.0).items_center().children(|ui| {
             ui.text(&session.title).font_semibold().text_size(16.0);
-            if ui
-                .button(tr("重命名", "Rename"))
+            let more = ui
+                .button("⋯")
                 .small()
                 .ghost()
-                .tooltip(tr("重命名当前会话", "Rename current session"))
-                .clicked()
-            {
-                *rename_target = Some(session.id);
-                *rename_text = session.title.clone();
-                ui.open_dialog("rename_session");
-            }
-            if ui
-                .button(tr("复制", "Duplicate"))
-                .small()
-                .ghost()
-                .tooltip(tr("复制当前会话配置", "Duplicate current session config"))
-                .clicked()
-            {
-                *duplicate_requested = Some(session.id);
-            }
+                .tooltip(tr("更多操作", "More actions"))
+                .response();
+            let _ = ui.popover(&more).children(|ui| {
+                if ui.menu_item(tr("重命名会话", "Rename Session")).clicked() {
+                    *rename_target = Some(session.id);
+                    *rename_text = session.title.clone();
+                    ui.open_dialog("rename_session");
+                }
+                if ui
+                    .menu_item(tr("复制当前会话", "Duplicate Current Session"))
+                    .clicked()
+                {
+                    *duplicate_requested = Some(session.id);
+                }
+            });
+            ui.spacer();
             let (status_text, status_color) = match &session.status {
                 Status::Closed => (tr("未连接", "Disconnected").to_string(), theme.danger),
                 Status::Open(_) => (tr("已连接", "Connected").to_string(), theme.success),
@@ -1051,7 +1110,6 @@ impl App {
                 .text_sm()
                 .text_color(status_color)
                 .truncate();
-            ui.spacer();
             ui.text(format!("RX {}  TX {}", session.rx_bytes, session.tx_bytes))
                 .mono()
                 .text_sm()
@@ -1110,7 +1168,7 @@ impl App {
                 .bordered()
                 .rounded_md()
                 .p(6.0)
-                .gap(6.0)
+                .gap(4.0)
                 .children(|ui| {
                     ui.row().w_fill().gap(8.0).items_center().children(|ui| {
                         let title = match session.protocol {
@@ -1119,7 +1177,11 @@ impl App {
                             Protocol::Raw => "",
                         };
                         ui.text(title).text_sm().muted();
-                        ui.spacer();
+                        ui.text(protocol_summary(session))
+                            .text_sm()
+                            .muted()
+                            .w_fill()
+                            .truncate();
                         if ui
                             .button(if session.protocol_panel_open {
                                 tr("收起", "Collapse")
@@ -1141,15 +1203,17 @@ impl App {
                     }
                 });
         }
-        receive_toolbar_ui(
-            ui,
-            session,
-            pending_save,
-            pending_export_html,
-            pending_export_log_csv,
-            share,
-            upload_url,
-        );
+        if session.viz == VizMode::Off {
+            receive_toolbar_ui(
+                ui,
+                session,
+                pending_save,
+                pending_export_html,
+                pending_export_log_csv,
+                share,
+                upload_url,
+            );
+        }
         match session.viz {
             VizMode::Off => log_ui(ui, session, pending_import),
             VizMode::Curve => curve_ui(ui, session, pending_export_csv, pending_export_curve_svg),

@@ -51,36 +51,73 @@ pub(crate) fn connection_ui(
 ) {
     let open = session.is_open();
     let previous_kind = session.kind;
-    ui.column().w_fill().gap(6.0).children(|ui| {
-        ui.row()
-            .w_fill()
-            .gap(8.0)
-            .items_center()
-            .flex_wrap()
-            .children(|ui| {
-                let changed = ui.segmented(&mut session.kind).children(|group| {
-                    group.item(Kind::Com, tr("COM 串口", "COM Port"));
-                    group.item(Kind::Hid, "USB HID");
-                    group.item(Kind::Net, tr("网络", "Network"));
-                });
-                if changed && open {
-                    session.kind = previous_kind;
-                }
-                match session.kind {
-                    Kind::Com => com_controls(ui, session, ports, open, wake),
-                    Kind::Hid => hid_controls(ui, session, hid, open, wake),
-                    Kind::Net => net_controls(ui, session, open, wake),
-                }
-                ui.checkbox(&mut session.auto_reconnect, tr("自动重连", "Auto Reconnect"))
-                    .tooltip(tr(
-                        "连接意外断开后每 2 秒自动尝试重新打开",
-                        "Automatically retry opening every 2s after an unexpected disconnect",
-                    ));
+    ui.row()
+        .w_fill()
+        .gap(8.0)
+        .items_center()
+        .flex_wrap()
+        .children(|ui| {
+            let changed = ui.segmented(&mut session.kind).children(|group| {
+                group.item(Kind::Com, tr("COM 串口", "COM Port"));
+                group.item(Kind::Hid, "USB HID");
+                group.item(Kind::Net, tr("网络", "Network"));
             });
-        if session.kind == Kind::Hid {
-            hid_extra_controls(ui, session);
+            if changed && open {
+                session.kind = previous_kind;
+            }
+            match session.kind {
+                Kind::Com => com_controls(ui, session, ports, open),
+                Kind::Hid => hid_controls(ui, session, hid, open),
+                Kind::Net => net_controls(ui, session, open),
+            }
+            let button = ui
+                .button(if open {
+                    tr("关闭", "Close")
+                } else {
+                    tr("打开", "Open")
+                })
+                .when(open, |b| b.danger())
+                .when(!open, |b| b.primary());
+            if button.clicked() {
+                if open {
+                    session.close();
+                } else {
+                    match session.kind {
+                        Kind::Com => session.open_com(wake),
+                        Kind::Net => session.open_net(wake),
+                        Kind::Hid => open_hid_selected(session, hid, wake),
+                    }
+                }
+            }
+            ui.checkbox(&mut session.auto_reconnect, tr("自动重连", "Auto Reconnect"))
+                .tooltip(tr(
+                    "连接意外断开后每 2 秒自动尝试重新打开",
+                    "Automatically retry opening every 2s after an unexpected disconnect",
+                ));
+            match session.kind {
+                Kind::Com => com_advanced_controls(ui, session, open),
+                Kind::Hid => hid_advanced_controls(ui, session, hid, open),
+                Kind::Net => {}
+            }
+        });
+}
+
+fn open_hid_selected(session: &mut Session, hid: &HidPanel, wake: &WakeSlot) {
+    let entry = hid
+        .devices
+        .iter()
+        .find(|d| d.path_key == session.hid.device_path)
+        .cloned();
+    match entry {
+        Some(entry) => session.open_hid(&entry, wake),
+        None => {
+            let message = tr("请选择 HID 设备", "Please select a HID device").to_string();
+            session.last_error = Some(message.clone());
+            session.toast = Some(message.clone());
+            session.status = Status::Error(message.clone());
+            session.push_note(message, EntryKind::Error);
         }
-    });
+    }
 }
 
 pub(crate) fn com_controls(
@@ -88,11 +125,8 @@ pub(crate) fn com_controls(
     session: &mut Session,
     ports: &mut Vec<PortEntry>,
     open: bool,
-    wake: &WakeSlot,
 ) {
-    let theme = ui.theme();
-    let danger = theme.danger;
-    ui.text(tr("串口", "Port")).text_sm().muted();
+    let danger = ui.theme().danger;
     if ports.is_empty() {
         ui.text(tr("未发现串口", "No serial ports found"))
             .text_sm()
@@ -126,115 +160,151 @@ pub(crate) fn com_controls(
         *ports = list_ports();
     }
 
-    ui.number_input(&mut session.com.baud, 1..=4_000_000)
-        .w(86)
-        .disabled(open)
-        .tooltip(tr("波特率", "Baud rate"));
-    const PRESETS: [u32; 7] = [9600, 19200, 38400, 57600, 115200, 230400, 921600];
-    let mut preset_idx: i32 = PRESETS
-        .iter()
-        .position(|b| *b == session.com.baud)
-        .map(|i| i as i32 + 1)
-        .unwrap_or(0);
-    let preset_opts: Vec<(i32, String)> = std::iter::once((0, tr("常用波特率", "Common baud rates").to_string()))
-        .chain(
-            PRESETS
-                .iter()
-                .enumerate()
-                .map(|(i, b)| (i as i32 + 1, b.to_string())),
-        )
-        .collect();
-    if ui
-        .select(&mut preset_idx, &preset_opts)
-        .disabled(open)
-        .w(100)
-        .changed()
-        && preset_idx > 0
-    {
-        session.com.baud = PRESETS[(preset_idx - 1) as usize];
-    }
-
-    let data_bits_opts = [(5u8, "5"), (6, "6"), (7, "7"), (8, "8")];
-    ui.select(&mut session.com.data_bits, &data_bits_opts)
-        .disabled(open)
-        .w(56)
-        .tooltip(tr("数据位", "Data bits"));
-    let parity_opts = [
-        (ParityKind::None, tr("无校验", "None")),
-        (ParityKind::Odd, tr("奇校验", "Odd")),
-        (ParityKind::Even, tr("偶校验", "Even")),
+    const PRESETS: [u32; 8] = [
+        9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600,
     ];
-    ui.select(&mut session.com.parity, &parity_opts)
-        .disabled(open)
-        .w(100)
-        .tooltip(tr("校验位", "Parity"));
-    let stop_opts = [
-        (StopBitsKind::One, tr("1 停止位", "1 stop bit")),
-        (StopBitsKind::Two, tr("2 停止位", "2 stop bits")),
-    ];
-    ui.select(&mut session.com.stop_bits, &stop_opts)
-        .disabled(open)
-        .w(110)
-        .tooltip(tr("停止位", "Stop bits"));
-    let flow_opts = [
-        (FlowKind::None, tr("无流控", "None")),
-        (FlowKind::RtsCts, "RTS/CTS"),
-        (FlowKind::XonXoff, "XON/XOFF"),
-    ];
-    ui.select(&mut session.com.flow, &flow_opts)
-        .disabled(open)
-        .w(104)
-        .tooltip(tr("流控", "Flow control"));
-
-    if ui.switch(&mut session.com.dtr, "DTR").changed() {
-        let value = session.com.dtr;
-        if session.is_open() {
-            session.set_dtr(value);
+    let custom = session.com_baud_custom || !PRESETS.contains(&session.com.baud);
+    if custom {
+        if ui
+            .number_input(&mut session.com.baud, 1..=4_000_000)
+            .w(86)
+            .no_steppers()
+            .disabled(open)
+            .tooltip(tr("波特率", "Baud rate"))
+            .changed()
+            && PRESETS.contains(&session.com.baud)
+        {
+            session.com_baud_custom = false;
         }
-    }
-    if ui.switch(&mut session.com.rts, "RTS").changed() {
-        let value = session.com.rts;
-        if session.is_open() {
-            session.set_rts(value);
-        }
-    }
-
-    // 输入信号线状态：亮色表示有效，否则灰色
-    if open {
-        let tip = tr(
-            "串口输入信号线状态（CTS/DSR/CD/RI）",
-            "Serial input signal line states (CTS/DSR/CD/RI)",
-        );
-        ui.text(tr("信号", "Signals")).text_sm().muted().tooltip(tip);
-        for (index, name) in ["CTS", "DSR", "CD", "RI"].into_iter().enumerate() {
-            let active = session.signals & (1 << index) != 0;
-            let color = if active {
-                theme.success
+    } else {
+        let mut selected = PRESETS
+            .iter()
+            .position(|b| *b == session.com.baud)
+            .unwrap_or(0);
+        let mut options: Vec<(usize, String)> = PRESETS
+            .iter()
+            .enumerate()
+            .map(|(i, b)| (i, b.to_string()))
+            .collect();
+        options.push((PRESETS.len(), tr("自定义", "Custom").to_string()));
+        if ui
+            .select(&mut selected, &options)
+            .disabled(open)
+            .w(100)
+            .tooltip(tr("波特率", "Baud rate"))
+            .changed()
+        {
+            if let Some(baud) = PRESETS.get(selected) {
+                session.com.baud = *baud;
+                session.com_baud_custom = false;
             } else {
-                theme.muted_foreground
-            };
-            ui.text(name).text_sm().text_color(color).tooltip(tip);
-        }
-    }
-
-    let button = ui
-        .button(if open {
-            tr("关闭", "Close")
-        } else {
-            tr("打开", "Open")
-        })
-        .when(open, |b| b.danger())
-        .when(!open, |b| b.primary());
-    if button.clicked() {
-        if open {
-            session.close();
-        } else {
-            session.open_com(wake);
+                session.com_baud_custom = true;
+            }
         }
     }
 }
 
-pub(crate) fn net_controls(ui: &mut Ui<'_>, session: &mut Session, open: bool, wake: &WakeSlot) {
+/// 串口高级设置：数据位/校验/停止位/流控与 DTR/RTS。
+pub(crate) fn com_advanced_controls(ui: &mut Ui<'_>, session: &mut Session, open: bool) {
+    let parity = match session.com.parity {
+        ParityKind::None => tr("无校验", "None"),
+        ParityKind::Odd => tr("奇校验", "Odd"),
+        ParityKind::Even => tr("偶校验", "Even"),
+    };
+    let stop = match session.com.stop_bits {
+        StopBitsKind::One => tr("1 停止位", "1 stop bit"),
+        StopBitsKind::Two => tr("2 停止位", "2 stop bits"),
+    };
+    let flow = match session.com.flow {
+        FlowKind::None => tr("无流控", "None"),
+        FlowKind::RtsCts => "RTS/CTS",
+        FlowKind::XonXoff => "XON/XOFF",
+    };
+    let summary = format!(
+        "{} {} · {parity} · {stop} · {flow}",
+        session.com.data_bits,
+        tr("数据位", "data bits")
+    );
+    let trigger = ui
+        .button(tr("高级", "Advanced"))
+        .small()
+        .ghost()
+        .tooltip(summary)
+        .response();
+    ui.popover(&trigger).w(320.0).children(|ui| {
+        ui.row().w_fill().gap(8.0).items_center().children(|ui| {
+            ui.text(tr("数据位", "Data bits")).text_sm().muted();
+            let data_bits_opts = [(5u8, "5"), (6, "6"), (7, "7"), (8, "8")];
+            ui.select(&mut session.com.data_bits, &data_bits_opts)
+                .disabled(open)
+                .w(72);
+            ui.text(tr("校验", "Parity")).text_sm().muted();
+            let parity_opts = [
+                (ParityKind::None, tr("无校验", "None")),
+                (ParityKind::Odd, tr("奇校验", "Odd")),
+                (ParityKind::Even, tr("偶校验", "Even")),
+            ];
+            ui.select(&mut session.com.parity, &parity_opts)
+                .disabled(open)
+                .w(88);
+        });
+        ui.row().w_fill().gap(8.0).items_center().children(|ui| {
+            ui.text(tr("停止位", "Stop bits")).text_sm().muted();
+            let stop_opts = [
+                (StopBitsKind::One, tr("1 停止位", "1 stop bit")),
+                (StopBitsKind::Two, tr("2 停止位", "2 stop bits")),
+            ];
+            ui.select(&mut session.com.stop_bits, &stop_opts)
+                .disabled(open)
+                .w(96);
+            ui.text(tr("流控", "Flow")).text_sm().muted();
+            let flow_opts = [
+                (FlowKind::None, tr("无流控", "None")),
+                (FlowKind::RtsCts, "RTS/CTS"),
+                (FlowKind::XonXoff, "XON/XOFF"),
+            ];
+            ui.select(&mut session.com.flow, &flow_opts)
+                .disabled(open)
+                .w(96);
+        });
+        ui.row().w_fill().gap(12.0).items_center().children(|ui| {
+            if ui.switch(&mut session.com.dtr, "DTR").changed() {
+                let value = session.com.dtr;
+                if session.is_open() {
+                    session.set_dtr(value);
+                }
+            }
+            if ui.switch(&mut session.com.rts, "RTS").changed() {
+                let value = session.com.rts;
+                if session.is_open() {
+                    session.set_rts(value);
+                }
+            }
+        });
+        // 输入信号线状态：亮色表示有效，否则灰色
+        if open {
+            let theme = ui.theme();
+            let tip = tr(
+                "串口输入信号线状态（CTS/DSR/CD/RI）",
+                "Serial input signal line states (CTS/DSR/CD/RI)",
+            );
+            ui.row().w_fill().gap(8.0).items_center().children(|ui| {
+                ui.text(tr("信号", "Signals")).text_sm().muted().tooltip(tip);
+                for (index, name) in ["CTS", "DSR", "CD", "RI"].into_iter().enumerate() {
+                    let active = session.signals & (1 << index) != 0;
+                    let color = if active {
+                        theme.success
+                    } else {
+                        theme.muted_foreground
+                    };
+                    ui.text(name).text_sm().text_color(color).tooltip(tip);
+                }
+            });
+        }
+    });
+}
+
+pub(crate) fn net_controls(ui: &mut Ui<'_>, session: &mut Session, open: bool) {
     let mode_opts = [
         (NetMode::TcpClient, tr("TCP 客户端", "TCP Client")),
         (NetMode::TcpServer, tr("TCP 服务端", "TCP Server")),
@@ -251,22 +321,6 @@ pub(crate) fn net_controls(ui: &mut Ui<'_>, session: &mut Session, open: bool, w
         .w(70)
         .no_steppers()
         .disabled(open);
-
-    let button = ui
-        .button(if open {
-            tr("关闭", "Close")
-        } else {
-            tr("打开", "Open")
-        })
-        .when(open, |b| b.danger())
-        .when(!open, |b| b.primary());
-    if button.clicked() {
-        if open {
-            session.close();
-        } else {
-            session.open_net(wake);
-        }
-    }
 }
 
 pub(crate) fn hid_controls(
@@ -274,37 +328,11 @@ pub(crate) fn hid_controls(
     session: &mut Session,
     hid: &mut HidPanel,
     open: bool,
-    wake: &WakeSlot,
 ) {
     if !hid.loaded {
         refresh_hid(hid);
     }
     let danger = ui.theme().danger;
-    ui.text("VID").text_sm().muted();
-    ui.text_input(&mut hid.vid_filter)
-        .placeholder("1234")
-        .w(78)
-        .mono()
-        .clearable()
-        .disabled(open);
-    ui.text("PID").text_sm().muted();
-    ui.text_input(&mut hid.pid_filter)
-        .placeholder("5678")
-        .w(78)
-        .mono()
-        .clearable()
-        .disabled(open);
-    ui.switch(&mut hid.show_all, tr("显示系统设备", "Show system devices"))
-        .disabled(open);
-    if ui
-        .button(tr("刷新", "Refresh"))
-        .small()
-        .disabled(open)
-        .clicked()
-    {
-        refresh_hid(hid);
-    }
-
     if let Some(err) = &hid.error {
         ui.text(err).text_sm().text_color(danger);
     }
@@ -337,36 +365,54 @@ pub(crate) fn hid_controls(
             }
         }
     }
-
-    let button = ui
-        .button(if open {
-            tr("关闭", "Close")
-        } else {
-            tr("打开", "Open")
-        })
-        .when(open, |b| b.danger())
-        .when(!open, |b| b.primary());
-    if button.clicked() {
-        if open {
-            session.close();
-        } else {
-            let entry = hid
-                .devices
-                .iter()
-                .find(|d| d.path_key == session.hid.device_path)
-                .cloned();
-            match entry {
-                Some(entry) => session.open_hid(&entry, wake),
-                None => {
-                    let message = tr("请选择 HID 设备", "Please select a HID device").to_string();
-                    session.last_error = Some(message.clone());
-                    session.toast = Some(message.clone());
-                    session.status = Status::Error(message.clone());
-                    session.push_note(message, EntryKind::Error);
-                }
-            }
-        }
+    if ui
+        .button(tr("刷新", "Refresh"))
+        .small()
+        .disabled(open)
+        .clicked()
+    {
+        refresh_hid(hid);
     }
+}
+
+/// HID 高级设置：VID/PID 过滤、系统设备、报告设置与 Feature 读写。
+pub(crate) fn hid_advanced_controls(
+    ui: &mut Ui<'_>,
+    session: &mut Session,
+    hid: &mut HidPanel,
+    open: bool,
+) {
+    let trigger = ui
+        .button(tr("高级", "Advanced"))
+        .small()
+        .ghost()
+        .tooltip(tr(
+            "VID/PID 过滤、报告与 Feature 设置",
+            "VID/PID filters, report and Feature settings",
+        ))
+        .response();
+    ui.popover(&trigger).w(360.0).children(|ui| {
+        ui.row().w_fill().gap(6.0).items_center().children(|ui| {
+            ui.text("VID").text_sm().muted();
+            ui.text_input(&mut hid.vid_filter)
+                .placeholder("1234")
+                .w(78)
+                .mono()
+                .clearable()
+                .disabled(open);
+            ui.text("PID").text_sm().muted();
+            ui.text_input(&mut hid.pid_filter)
+                .placeholder("5678")
+                .w(78)
+                .mono()
+                .clearable()
+                .disabled(open);
+        });
+        ui.switch(&mut hid.show_all, tr("显示系统设备", "Show system devices"))
+            .disabled(open);
+        ui.separator();
+        hid_extra_controls(ui, session);
+    });
 }
 
 pub(crate) fn hid_extra_controls(ui: &mut Ui<'_>, session: &mut Session) {
