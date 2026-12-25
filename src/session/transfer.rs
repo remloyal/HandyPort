@@ -141,7 +141,7 @@ impl Session {
                 .map(|len| len.saturating_sub(1))
                 .unwrap_or(64)
                 .max(1),
-            Kind::Com => 1024,
+            Kind::Com | Kind::Net => 1024,
         };
         let total = data.len();
         let chunks: VecDeque<Vec<u8>> = data

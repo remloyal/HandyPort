@@ -1116,3 +1116,141 @@
         assert!(empty.export_spectrum_svg().contains("No data"));
     }
 
+    #[test]
+    fn net_state_roundtrip_and_defaults() {
+        use crate::transport::{NetConfig, NetMode};
+        // 旧配置缺省 net 与已有 Kind 不受影响
+        let state: SessionState = serde_json::from_str(r#"{"title":"t","kind":"Hid"}"#).unwrap();
+        assert_eq!(state.kind, Kind::Hid);
+        assert_eq!(state.net.mode, NetMode::TcpClient);
+        assert_eq!(state.net.host, "127.0.0.1");
+        assert_eq!(state.net.port, 8080);
+
+        let mut session = Session::new(1, "网络".to_string());
+        session.kind = Kind::Net;
+        session.net = NetConfig {
+            mode: NetMode::TcpServer,
+            host: "0.0.0.0".to_string(),
+            port: 9000,
+        };
+        let state = session.to_state();
+        let json = serde_json::to_string(&state).unwrap();
+        assert!(json.contains("\"kind\":\"Net\""));
+        let mut restored = Session::new(2, "恢复".to_string());
+        restored.apply_state(&state);
+        assert_eq!(restored.kind, Kind::Net);
+        assert_eq!(restored.net.mode, NetMode::TcpServer);
+        assert_eq!(restored.net.host, "0.0.0.0");
+        assert_eq!(restored.net.port, 9000);
+    }
+
+    fn wait_rows(session: &mut Session, needle: &str) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            session.pump();
+            if session.rows.iter().any(|row| row.text.contains(needle)) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        false
+    }
+
+    #[test]
+    fn net_tcp_client_round_trip() {
+        use crate::transport::NetMode;
+        use std::io::{Read, Write};
+        let wake: WakeSlot = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mut session = Session::new(1, "客户端".to_string());
+        session.kind = Kind::Net;
+        session.net.mode = NetMode::TcpClient;
+        session.net.host = "127.0.0.1".to_string();
+        session.net.port = port;
+        session.open_net(&wake);
+        assert!(session.is_open());
+        assert_eq!(session.title, format!("127.0.0.1:{port}"));
+
+        let (mut peer, _) = listener.accept().unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        assert!(session.send_chunk_raw(b"hello".to_vec()));
+        let mut buf = [0u8; 5];
+        peer.read_exact(&mut buf).unwrap();
+        assert_eq!(&buf, b"hello");
+
+        peer.write_all(b"world").unwrap();
+        assert!(wait_rows(&mut session, "world"));
+
+        session.close();
+        assert!(!session.is_open());
+    }
+
+    #[test]
+    fn net_tcp_server_accepts_client_and_exchanges() {
+        use crate::transport::NetMode;
+        use std::io::{Read, Write};
+        let wake: WakeSlot = std::sync::Arc::new(std::sync::Mutex::new(None));
+        // 先占用临时端口取得可用端口号
+        let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = probe.local_addr().unwrap().port();
+        drop(probe);
+        let mut session = Session::new(1, "服务端".to_string());
+        session.kind = Kind::Net;
+        session.net.mode = NetMode::TcpServer;
+        session.net.host = "127.0.0.1".to_string();
+        session.net.port = port;
+        session.open_net(&wake);
+        assert!(session.is_open());
+
+        let mut client = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        assert!(wait_rows(&mut session, "客户端已连接"));
+
+        assert!(session.send_chunk_raw(b"ping".to_vec()));
+        let mut buf = [0u8; 4];
+        client.read_exact(&mut buf).unwrap();
+        assert_eq!(&buf, b"ping");
+
+        client.write_all(b"pong").unwrap();
+        assert!(wait_rows(&mut session, "pong"));
+
+        // 客户端断开后服务端保持监听，不进入关闭状态
+        drop(client);
+        assert!(wait_rows(&mut session, "客户端已断开"));
+        assert!(session.is_open());
+        assert!(session.send_chunk_raw(b"x".to_vec()));
+        assert!(wait_rows(&mut session, "尚无客户端连接"));
+
+        session.close();
+    }
+
+    #[test]
+    fn net_udp_round_trip() {
+        use crate::transport::NetMode;
+        let wake: WakeSlot = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let remote = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let port = remote.local_addr().unwrap().port();
+        remote
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut session = Session::new(1, "UDP".to_string());
+        session.kind = Kind::Net;
+        session.net.mode = NetMode::Udp;
+        session.net.host = "127.0.0.1".to_string();
+        session.net.port = port;
+        session.open_net(&wake);
+        assert!(session.is_open());
+
+        assert!(session.send_chunk_raw(b"udp-send".to_vec()));
+        let mut buf = [0u8; 16];
+        let (n, from) = remote.recv_from(&mut buf).unwrap();
+        assert_eq!(&buf[..n], b"udp-send");
+
+        remote.send_to(b"udp-recv", from).unwrap();
+        assert!(wait_rows(&mut session, "udp-recv"));
+        session.close();
+    }
+

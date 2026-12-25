@@ -4,8 +4,8 @@ use crate::app::HidPanel;
 use crate::i18n::tr;
 use crate::session::{EntryKind, Kind, Session, Status, format_hex_inline};
 use crate::transport::{
-    FlowKind, ParityKind, PortEntry, StopBitsKind, WakeSlot, list_hid_devices, list_ports,
-    parse_hex_u16,
+    FlowKind, NetMode, ParityKind, PortEntry, StopBitsKind, WakeSlot, list_hid_devices,
+    list_ports, parse_hex_u16,
 };
 
 pub(crate) fn refresh_hid(hid: &mut HidPanel) {
@@ -61,6 +61,7 @@ pub(crate) fn connection_ui(
                 let changed = ui.segmented(&mut session.kind).children(|group| {
                     group.item(Kind::Com, tr("COM 串口", "COM Port"));
                     group.item(Kind::Hid, "USB HID");
+                    group.item(Kind::Net, tr("网络", "Network"));
                 });
                 if changed && open {
                     session.kind = previous_kind;
@@ -68,6 +69,7 @@ pub(crate) fn connection_ui(
                 match session.kind {
                     Kind::Com => com_controls(ui, session, ports, open, wake),
                     Kind::Hid => hid_controls(ui, session, hid, open, wake),
+                    Kind::Net => net_controls(ui, session, open, wake),
                 }
                 ui.checkbox(&mut session.auto_reconnect, tr("自动重连", "Auto Reconnect"))
                     .tooltip(tr(
@@ -228,6 +230,41 @@ pub(crate) fn com_controls(
             session.close();
         } else {
             session.open_com(wake);
+        }
+    }
+}
+
+pub(crate) fn net_controls(ui: &mut Ui<'_>, session: &mut Session, open: bool, wake: &WakeSlot) {
+    let mode_opts = [
+        (NetMode::TcpClient, tr("TCP 客户端", "TCP Client")),
+        (NetMode::TcpServer, tr("TCP 服务端", "TCP Server")),
+        (NetMode::Udp, "UDP"),
+    ];
+    ui.select(&mut session.net.mode, &mode_opts)
+        .disabled(open)
+        .w(120);
+    ui.text_input(&mut session.net.host)
+        .placeholder("127.0.0.1")
+        .w(170)
+        .disabled(open);
+    ui.number_input(&mut session.net.port, 1..=65535)
+        .w(70)
+        .no_steppers()
+        .disabled(open);
+
+    let button = ui
+        .button(if open {
+            tr("关闭", "Close")
+        } else {
+            tr("打开", "Open")
+        })
+        .when(open, |b| b.danger())
+        .when(!open, |b| b.primary());
+    if button.clicked() {
+        if open {
+            session.close();
+        } else {
+            session.open_net(wake);
         }
     }
 }

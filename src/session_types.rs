@@ -17,6 +17,7 @@ pub const WAVE_PATTERNS: [&str; 3] = [
 pub enum Kind {
     Com,
     Hid,
+    Net,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

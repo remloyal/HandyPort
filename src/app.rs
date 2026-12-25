@@ -669,6 +669,7 @@ impl App {
                 } else {
                     match session.kind {
                         Kind::Com => session.open_com(&wake),
+                        Kind::Net => session.open_net(&wake),
                         Kind::Hid => match hid_devices
                             .iter()
                             .find(|d| d.path_key == session.hid.device_path)
@@ -1001,6 +1002,7 @@ impl cpui::App for App {
                 session.push_note(tr("尝试自动重连…", "Reconnecting…"), EntryKind::Note);
                 match session.kind {
                     Kind::Com => session.open_com(&wake),
+                    Kind::Net => session.open_net(&wake),
                     Kind::Hid => match hid_devices
                         .iter()
                         .find(|d| d.path_key == session.hid.device_path)

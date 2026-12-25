@@ -15,8 +15,9 @@ use crate::storage::SessionState;
 pub(crate) use crate::text_utils::*;
 pub(crate) use viz::{curve_pan_by, curve_zoom_view};
 use crate::transport::{
-    ComConfig, HidConfig, HidEntry, HidReportInfo, WakeSlot, WorkerCmd, WorkerEvent, open_com,
-    open_hid, read_hid_report_info, spawn_com_worker, spawn_hid_worker,
+    ComConfig, HidConfig, HidEntry, HidReportInfo, NetConfig, WakeSlot, WorkerCmd, WorkerEvent,
+    open_com, open_hid, open_net as open_net_transport, read_hid_report_info, spawn_com_worker,
+    spawn_hid_worker, spawn_net_worker,
 };
 use crate::waveform::Waveform;
 
@@ -40,6 +41,7 @@ pub struct Session {
     pub signals: u8,
     pub com: ComConfig,
     pub hid: HidConfig,
+    pub net: NetConfig,
     /// 当前 HID 设备的报告描述符解析结果（打开成功后填充）。
     pub hid_info: Option<HidReportInfo>,
     /// HID Feature 报告写入内容（HEX）与最近一次读取结果。
@@ -203,6 +205,7 @@ impl Session {
             signals: 0,
             com: ComConfig::default(),
             hid: HidConfig::default(),
+            net: NetConfig::default(),
             hid_info: None,
             feature_write: String::new(),
             feature_last: None,
@@ -321,6 +324,7 @@ impl Session {
             kind: self.kind,
             com: self.com.clone(),
             hid: self.hid.clone(),
+            net: self.net.clone(),
             display_mode: self.display_mode,
             encoding: self.encoding,
             show_time: self.show_time,
@@ -363,6 +367,7 @@ impl Session {
         self.kind = state.kind;
         self.com = state.com.clone();
         self.hid = state.hid.clone();
+        self.net = state.net.clone();
         self.display_mode = state.display_mode;
         self.encoding = state.encoding;
         self.show_time = state.show_time;
@@ -533,6 +538,31 @@ impl Session {
                     entry.info.vendor_id(),
                     entry.info.product_id()
                 ));
+            }
+            Err(e) => self.open_failed(e),
+        }
+    }
+
+    pub fn open_net(&mut self, wake: &WakeSlot) {
+        self.close();
+        let desc = self.net.summary();
+        match open_net_transport(&self.net) {
+            Ok(handle) => {
+                let (cmd_tx, cmd_rx) = channel();
+                let (evt_tx, evt_rx) = channel();
+                spawn_net_worker(handle, cmd_rx, evt_tx, wake.clone());
+                self.cmd_tx = Some(cmd_tx);
+                self.evt_rx = Some(evt_rx);
+                self.reconnect_at = None;
+                self.status = Status::Open(desc.clone());
+                self.signals = 0;
+                if !self.custom_title {
+                    self.title = format!("{}:{}", self.net.host.trim(), self.net.port);
+                }
+                self.last_error = None;
+                self.next_auto = None;
+                self.push_note(format!("已打开 {desc}"), EntryKind::Note);
+                self.toast = Some(format!("已打开 {desc}"));
             }
             Err(e) => self.open_failed(e),
         }

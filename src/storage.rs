@@ -10,7 +10,7 @@ use crate::session::{
     Protocol, VizMode,
 };
 use crate::spectrum::SpectrumWindow;
-use crate::transport::{ComConfig, HidConfig};
+use crate::transport::{ComConfig, HidConfig, NetConfig};
 
 const MAX_HISTORY: usize = 200;
 
@@ -43,6 +43,7 @@ pub struct SessionState {
     pub kind: Kind,
     pub com: ComConfig,
     pub hid: HidConfig,
+    pub net: NetConfig,
     #[serde(default)]
     pub display_mode: DisplayMode,
     pub encoding: EncodingKind,

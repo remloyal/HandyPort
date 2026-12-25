@@ -1,7 +1,8 @@
 //! 串口 / USB HID 的设备枚举、打开与后台收发线程。
 
 use std::collections::BTreeMap;
-use std::io;
+use std::io::{self, Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -93,6 +94,44 @@ impl ComConfig {
 
     pub fn summary(&self) -> String {
         format!("{} {}", self.port_name, self.params())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum NetMode {
+    #[default]
+    TcpClient,
+    TcpServer,
+    Udp,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NetConfig {
+    pub mode: NetMode,
+    pub host: String,
+    pub port: u16,
+}
+
+impl Default for NetConfig {
+    fn default() -> Self {
+        Self {
+            mode: NetMode::TcpClient,
+            host: "127.0.0.1".to_string(),
+            port: 8080,
+        }
+    }
+}
+
+impl NetConfig {
+    /// 网络参数简述，如 `TCP 客户端 127.0.0.1:8080`。
+    pub fn summary(&self) -> String {
+        let mode = match self.mode {
+            NetMode::TcpClient => "TCP 客户端",
+            NetMode::TcpServer => "TCP 服务端",
+            NetMode::Udp => "UDP",
+        };
+        format!("{mode} {}:{}", self.host.trim(), self.port)
     }
 }
 
@@ -588,6 +627,279 @@ pub fn spawn_hid_worker(
     });
 }
 
+/// 已打开的网络连接句柄，由后台线程接管。
+pub enum NetHandle {
+    TcpClient(TcpStream),
+    TcpServer(TcpListener),
+    Udp(UdpSocket, SocketAddr),
+}
+
+fn resolve_net_addr(host: &str, port: u16) -> Result<SocketAddr, String> {
+    (host.trim(), port)
+        .to_socket_addrs()
+        .map_err(|e| format!("解析地址失败: {e}"))?
+        .next()
+        .ok_or_else(|| "无法解析地址".to_string())
+}
+
+fn is_timeout(e: &io::Error) -> bool {
+    matches!(
+        e.kind(),
+        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+    )
+}
+
+fn configure_stream(stream: &TcpStream) {
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(10)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+    let _ = stream.set_nodelay(true);
+}
+
+pub fn open_net(config: &NetConfig) -> Result<NetHandle, String> {
+    let host = config.host.trim();
+    if host.is_empty() {
+        return Err("主机地址不能为空".to_string());
+    }
+    match config.mode {
+        NetMode::TcpClient => {
+            let addr = resolve_net_addr(host, config.port)?;
+            let stream = TcpStream::connect_timeout(&addr, Duration::from_secs(3))
+                .map_err(|e| format!("连接 {host}:{} 失败: {e}", config.port))?;
+            configure_stream(&stream);
+            Ok(NetHandle::TcpClient(stream))
+        }
+        NetMode::TcpServer => {
+            let listener = TcpListener::bind((host, config.port))
+                .map_err(|e| format!("监听 {host}:{} 失败: {e}", config.port))?;
+            listener
+                .set_nonblocking(true)
+                .map_err(|e| format!("设置非阻塞失败: {e}"))?;
+            Ok(NetHandle::TcpServer(listener))
+        }
+        NetMode::Udp => {
+            let remote = resolve_net_addr(host, config.port)?;
+            let socket =
+                UdpSocket::bind("0.0.0.0:0").map_err(|e| format!("绑定 UDP 失败: {e}"))?;
+            socket
+                .set_read_timeout(Some(Duration::from_millis(10)))
+                .map_err(|e| format!("设置超时失败: {e}"))?;
+            Ok(NetHandle::Udp(socket, remote))
+        }
+    }
+}
+
+pub fn spawn_net_worker(
+    handle: NetHandle,
+    cmds: Receiver<WorkerCmd>,
+    events: Sender<WorkerEvent>,
+    wake_slot: WakeSlot,
+) {
+    match handle {
+        NetHandle::TcpClient(stream) => spawn_tcp_client_worker(stream, cmds, events, wake_slot),
+        NetHandle::TcpServer(listener) => {
+            spawn_tcp_server_worker(listener, cmds, events, wake_slot)
+        }
+        NetHandle::Udp(socket, remote) => spawn_udp_worker(socket, remote, cmds, events, wake_slot),
+    }
+}
+
+fn spawn_tcp_client_worker(
+    mut stream: TcpStream,
+    cmds: Receiver<WorkerCmd>,
+    events: Sender<WorkerEvent>,
+    wake_slot: WakeSlot,
+) {
+    thread::spawn(move || {
+        let mut buf = [0u8; 4096];
+        'outer: loop {
+            loop {
+                match cmds.try_recv() {
+                    Ok(WorkerCmd::Write(data)) => {
+                        if let Err(e) = stream.write_all(&data).and_then(|()| stream.flush()) {
+                            let _ = events.send(WorkerEvent::Error(format!("写入失败: {e}")));
+                            let _ = events.send(WorkerEvent::Closed);
+                            wake_ui(&wake_slot);
+                            break 'outer;
+                        }
+                    }
+                    // 网络连接不支持控制信号与 Feature 报告，忽略。
+                    Ok(WorkerCmd::SetDtr(_))
+                    | Ok(WorkerCmd::SetRts(_))
+                    | Ok(WorkerCmd::GetFeature(_))
+                    | Ok(WorkerCmd::SetFeature(_, _)) => {}
+                    Ok(WorkerCmd::Stop) => {
+                        let _ = events.send(WorkerEvent::Closed);
+                        wake_ui(&wake_slot);
+                        break 'outer;
+                    }
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => break 'outer,
+                }
+            }
+
+            match stream.read(&mut buf) {
+                Ok(0) => {
+                    let _ = events.send(WorkerEvent::Error("对端已关闭连接".to_string()));
+                    let _ = events.send(WorkerEvent::Closed);
+                    wake_ui(&wake_slot);
+                    break;
+                }
+                Ok(n) => {
+                    let _ = events.send(WorkerEvent::Data(buf[..n].to_vec()));
+                    wake_ui(&wake_slot);
+                }
+                Err(e) if is_timeout(&e) => {}
+                Err(e) => {
+                    let _ = events.send(WorkerEvent::Error(format!("读取失败: {e}")));
+                    let _ = events.send(WorkerEvent::Closed);
+                    wake_ui(&wake_slot);
+                    break;
+                }
+            }
+        }
+    });
+}
+
+fn spawn_tcp_server_worker(
+    listener: TcpListener,
+    cmds: Receiver<WorkerCmd>,
+    events: Sender<WorkerEvent>,
+    wake_slot: WakeSlot,
+) {
+    thread::spawn(move || {
+        let mut buf = [0u8; 4096];
+        let mut stream: Option<TcpStream> = None;
+        'outer: loop {
+            loop {
+                match cmds.try_recv() {
+                    Ok(WorkerCmd::Write(data)) => match stream.as_mut() {
+                        Some(s) => {
+                            if let Err(e) = s.write_all(&data).and_then(|()| s.flush()) {
+                                let _ = events.send(WorkerEvent::Notice(format!(
+                                    "写入失败，客户端已断开: {e}"
+                                )));
+                                stream = None;
+                            }
+                        }
+                        None => {
+                            let _ = events.send(WorkerEvent::Notice(
+                                "尚无客户端连接".to_string(),
+                            ));
+                        }
+                    },
+                    Ok(WorkerCmd::SetDtr(_))
+                    | Ok(WorkerCmd::SetRts(_))
+                    | Ok(WorkerCmd::GetFeature(_))
+                    | Ok(WorkerCmd::SetFeature(_, _)) => {}
+                    Ok(WorkerCmd::Stop) => {
+                        let _ = events.send(WorkerEvent::Closed);
+                        wake_ui(&wake_slot);
+                        break 'outer;
+                    }
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => break 'outer,
+                }
+            }
+
+            if stream.is_none() {
+                match listener.accept() {
+                    Ok((s, peer)) => {
+                        configure_stream(&s);
+                        let _ = events.send(WorkerEvent::Info(format!("客户端已连接: {peer}")));
+                        wake_ui(&wake_slot);
+                        stream = Some(s);
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                        continue;
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(e) => {
+                        let _ = events
+                            .send(WorkerEvent::Notice(format!("接受连接失败: {e}")));
+                        thread::sleep(Duration::from_millis(5));
+                        continue;
+                    }
+                }
+            }
+
+            let mut disconnected = false;
+            if let Some(s) = stream.as_mut() {
+                match s.read(&mut buf) {
+                    Ok(0) => {
+                        let _ = events.send(WorkerEvent::Notice("客户端已断开".to_string()));
+                        disconnected = true;
+                    }
+                    Ok(n) => {
+                        let _ = events.send(WorkerEvent::Data(buf[..n].to_vec()));
+                        wake_ui(&wake_slot);
+                    }
+                    Err(e) if is_timeout(&e) => {}
+                    Err(e) => {
+                        let _ = events
+                            .send(WorkerEvent::Notice(format!("客户端已断开: {e}")));
+                        disconnected = true;
+                    }
+                }
+            }
+            if disconnected {
+                wake_ui(&wake_slot);
+                stream = None;
+            }
+        }
+    });
+}
+
+fn spawn_udp_worker(
+    socket: UdpSocket,
+    remote: SocketAddr,
+    cmds: Receiver<WorkerCmd>,
+    events: Sender<WorkerEvent>,
+    wake_slot: WakeSlot,
+) {
+    thread::spawn(move || {
+        let mut buf = [0u8; 4096];
+        'outer: loop {
+            loop {
+                match cmds.try_recv() {
+                    Ok(WorkerCmd::Write(data)) => {
+                        if let Err(e) = socket.send_to(&data, remote) {
+                            let _ = events
+                                .send(WorkerEvent::Notice(format!("UDP 发送失败: {e}")));
+                            wake_ui(&wake_slot);
+                        }
+                    }
+                    Ok(WorkerCmd::SetDtr(_))
+                    | Ok(WorkerCmd::SetRts(_))
+                    | Ok(WorkerCmd::GetFeature(_))
+                    | Ok(WorkerCmd::SetFeature(_, _)) => {}
+                    Ok(WorkerCmd::Stop) => {
+                        let _ = events.send(WorkerEvent::Closed);
+                        wake_ui(&wake_slot);
+                        break 'outer;
+                    }
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => break 'outer,
+                }
+            }
+
+            match socket.recv_from(&mut buf) {
+                Ok((n, _)) => {
+                    let _ = events.send(WorkerEvent::Data(buf[..n].to_vec()));
+                    wake_ui(&wake_slot);
+                }
+                Err(e) if is_timeout(&e) => {}
+                Err(e) => {
+                    let _ = events.send(WorkerEvent::Error(format!("读取失败: {e}")));
+                    let _ = events.send(WorkerEvent::Closed);
+                    wake_ui(&wake_slot);
+                    break;
+                }
+            }
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -646,5 +958,31 @@ mod tests {
         assert_eq!(parse_hex_u16("0xABCD"), Some(0xABCD));
         assert_eq!(parse_hex_u16("zz"), None);
         assert_eq!(parse_hex_u16(""), None);
+    }
+
+    #[test]
+    fn net_config_summary() {
+        let cfg = |mode, host: &str, port| NetConfig {
+            mode,
+            host: host.to_string(),
+            port,
+        };
+        assert_eq!(
+            cfg(NetMode::TcpClient, "127.0.0.1", 8080).summary(),
+            "TCP 客户端 127.0.0.1:8080"
+        );
+        assert_eq!(
+            cfg(NetMode::TcpServer, "0.0.0.0", 8080).summary(),
+            "TCP 服务端 0.0.0.0:8080"
+        );
+        assert_eq!(
+            cfg(NetMode::Udp, "127.0.0.1", 8080).summary(),
+            "UDP 127.0.0.1:8080"
+        );
+        // 旧配置缺省字段使用默认值
+        let parsed: NetConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(parsed.mode, NetMode::TcpClient);
+        assert_eq!(parsed.host, "127.0.0.1");
+        assert_eq!(parsed.port, 8080);
     }
 }
