@@ -886,6 +886,140 @@
     }
 
     #[test]
+    fn modbus_table_apply_and_state_roundtrip() {
+        let state: SessionState = serde_json::from_str(r#"{"title":"t"}"#).unwrap();
+        assert!(!state.modbus_table_poll);
+        assert_eq!(state.modbus_table_ms, 1000);
+        assert!(state.modbus_table_text.is_empty());
+
+        let mut session = Session::new(1, "测试".to_string());
+        session.modbus_table_text = "1 3 0 2\n2,1,0x0010,8\n".to_string();
+        session.apply_modbus_table();
+        assert!(session.modbus_table_error.is_none());
+        assert_eq!(session.modbus_table_entries.len(), 2);
+        assert_eq!(session.modbus_table_entries[0].addr, 1);
+        assert_eq!(session.modbus_table_entries[0].fc, 3);
+        assert_eq!(session.modbus_table_entries[1].start, 0x10);
+        assert_eq!(session.modbus_table_values.len(), 2);
+        assert!(session.modbus_table_values.iter().all(Vec::is_empty));
+        assert!(session.modbus_table_status.iter().all(String::is_empty));
+
+        // 非法文本保留旧条目并记录错误
+        session.modbus_table_text = "1 3 0 200\n1 1 0 1".to_string();
+        session.apply_modbus_table();
+        assert!(session
+            .modbus_table_error
+            .as_ref()
+            .unwrap()
+            .contains("第 1 行"));
+        assert_eq!(session.modbus_table_entries.len(), 2);
+        assert_eq!(session.modbus_table_entries[0].quantity, 2);
+
+        session.modbus_table_poll = true;
+        session.modbus_table_ms = 250;
+        let state = session.to_state();
+        let mut restored = Session::new(2, "恢复".to_string());
+        restored.apply_state(&state);
+        assert!(restored.modbus_table_poll);
+        assert_eq!(restored.modbus_table_ms, 250);
+        assert_eq!(restored.modbus_table_text, session.modbus_table_text);
+        // 恢复的文本非法：空表并显示错误
+        assert!(restored.modbus_table_error.is_some());
+        assert!(restored.modbus_table_entries.is_empty());
+    }
+
+    #[test]
+    fn modbus_table_on_rx_updates_values_and_error_status() {
+        let mut session = Session::new(1, "测试".to_string());
+        session.protocol = Protocol::ModbusRtu;
+        session.modbus_table_text = "1 3 0 2\n1 1 0 4".to_string();
+        session.apply_modbus_table();
+        assert!(session.modbus_table_error.is_none());
+
+        session.modbus_table_pending = Some(0);
+        let resp = crate::modbus::build_frame(1, 3, &[4, 0, 0x2A, 0x12, 0x34]);
+        session.on_rx(resp, None);
+        assert_eq!(
+            session.modbus_table_values[0],
+            vec!["0x002A".to_string(), "0x1234".to_string()]
+        );
+        assert!(session.modbus_table_status[0].is_empty());
+        assert!(session.rows.iter().any(|row| row.text.contains("Modbus 响应")));
+
+        session.modbus_table_pending = Some(1);
+        let exc = crate::modbus::build_frame(1, 0x81, &[2]);
+        session.on_rx(exc, None);
+        assert!(session.modbus_table_values[1].is_empty());
+        assert!(session.modbus_table_status[1].contains("异常码 2"));
+        assert!(session.modbus_table_status[1].contains("非法数据地址"));
+    }
+
+    #[test]
+    fn modbus_table_tick_sends_in_order_and_guards() {
+        let mut session = Session::new(1, "测试".to_string());
+        session.protocol = Protocol::ModbusRtu;
+        session.modbus_table_text = "1 3 0 1\n2 1 0 4".to_string();
+        session.apply_modbus_table();
+        session.modbus_table_poll = true;
+
+        // 未打开连接时不轮询
+        assert!(session.modbus_table_tick().is_none());
+
+        session.status = Status::Open("测试".to_string());
+        session.modbus_slave = true;
+        assert!(session.modbus_table_tick().is_none());
+        session.modbus_slave = false;
+
+        // 首次调用只设定下次时间，不发送
+        assert_eq!(
+            session.modbus_table_tick(),
+            Some((Duration::from_millis(1000), false))
+        );
+        assert_eq!(session.modbus_table_pending, None);
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        session.cmd_tx = Some(tx);
+        session.modbus_table_next = Some(Instant::now());
+        assert_eq!(
+            session.modbus_table_tick(),
+            Some((Duration::from_millis(1000), true))
+        );
+        match rx.try_recv().unwrap() {
+            WorkerCmd::Write(data) => {
+                assert_eq!(data, crate::modbus::build_frame(1, 3, &[0, 0, 0, 1]))
+            }
+            _ => panic!("应发送第一条轮询请求"),
+        }
+        assert_eq!(session.modbus_table_pending, Some(0));
+        assert_eq!(session.modbus_table_index, 1);
+
+        session.modbus_table_next = Some(Instant::now());
+        assert!(session.modbus_table_tick().is_some());
+        match rx.try_recv().unwrap() {
+            WorkerCmd::Write(data) => {
+                assert_eq!(data, crate::modbus::build_frame(2, 1, &[0, 0, 0, 4]))
+            }
+            _ => panic!("应发送第二条轮询请求"),
+        }
+        assert_eq!(session.modbus_table_pending, Some(1));
+        assert_eq!(session.modbus_table_index, 0);
+
+        // 请求构造失败时写入状态并继续调度
+        session.modbus_table_entries = vec![ModbusTableEntry {
+            addr: 1,
+            fc: 5,
+            start: 0,
+            quantity: 1,
+        }];
+        session.modbus_table_values = vec![Vec::new()];
+        session.modbus_table_status = vec![String::new()];
+        session.modbus_table_next = Some(Instant::now());
+        assert!(session.modbus_table_tick().is_some());
+        assert!(session.modbus_table_status[0].contains("不支持的功能码"));
+        assert!(session.modbus_table_next.is_some());
+    }
+
+    #[test]
     fn custom_title_roundtrip_and_default() {
         let state: SessionState = serde_json::from_str(r#"{"title":"t"}"#).unwrap();
         assert!(!state.custom_title);
@@ -1253,4 +1387,3 @@
         assert!(wait_rows(&mut session, "udp-recv"));
         session.close();
     }
-

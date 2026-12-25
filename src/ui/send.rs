@@ -727,6 +727,10 @@ pub(crate) fn modbus_ui(ui: &mut Ui<'_>, session: &mut Session) {
                 if session.modbus_poll {
                     session.modbus_slave = false;
                     session.reset_modbus_slave();
+                    session.modbus_table_poll = false;
+                    session.modbus_table_next = None;
+                    session.modbus_table_pending = None;
+                    session.modbus_table_index = 0;
                 }
                 session.reset_modbus_poll();
             }
@@ -754,6 +758,10 @@ pub(crate) fn modbus_ui(ui: &mut Ui<'_>, session: &mut Session) {
                 if session.modbus_slave {
                     session.modbus_poll = false;
                     session.reset_modbus_poll();
+                    session.modbus_table_poll = false;
+                    session.modbus_table_next = None;
+                    session.modbus_table_pending = None;
+                    session.modbus_table_index = 0;
                 }
                 session.reset_modbus_slave();
             }
@@ -764,6 +772,27 @@ pub(crate) fn modbus_ui(ui: &mut Ui<'_>, session: &mut Session) {
                 .clicked()
             {
                 ui.open_dialog("modbus_slave");
+            }
+            if ui
+                .button(tr("批量轮询", "Batch Poll"))
+                .small()
+                .tooltip(tr(
+                    "配置多条 Modbus 读请求并轮询显示结果",
+                    "Configure multiple Modbus read requests and poll results",
+                ))
+                .clicked()
+            {
+                ui.open_dialog("modbus_table");
+            }
+            if session.modbus_table_poll {
+                ui.text(format!(
+                    "{} {} {}",
+                    tr("批量", "Batch"),
+                    session.modbus_table_entries.len(),
+                    tr("项", "items")
+                ))
+                .text_sm()
+                .muted();
             }
             if let Some(err) = &session.modbus_build.error {
                 ui.text(err).text_sm().text_color(theme.danger);

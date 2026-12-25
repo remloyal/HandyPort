@@ -92,10 +92,20 @@ pub struct SessionState {
     pub modbus_slave_regs_text: String,
     #[serde(default)]
     pub modbus_slave_coils_text: String,
+    #[serde(default)]
+    pub modbus_table_poll: bool,
+    #[serde(default = "default_modbus_table_ms")]
+    pub modbus_table_ms: u32,
+    #[serde(default)]
+    pub modbus_table_text: String,
 }
 
 fn default_modbus_slave_addr() -> u8 {
     1
+}
+
+fn default_modbus_table_ms() -> u32 {
+    1000
 }
 
 impl Default for SessionState {

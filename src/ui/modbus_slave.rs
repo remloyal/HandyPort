@@ -22,6 +22,10 @@ pub(crate) fn modbus_slave_dialog_ui(ui: &mut Ui<'_>, session: &mut Session) {
                     if session.modbus_slave {
                         session.modbus_poll = false;
                         session.reset_modbus_poll();
+                        session.modbus_table_poll = false;
+                        session.modbus_table_next = None;
+                        session.modbus_table_pending = None;
+                        session.modbus_table_index = 0;
                     }
                     session.reset_modbus_slave();
                 }

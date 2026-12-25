@@ -41,6 +41,155 @@ pub fn crc_ok(frame: &[u8]) -> bool {
     crc16(&frame[..len - 2]) == expected
 }
 
+/// 批量轮询表的一行：从机地址、功能码、起始地址、数量。
+#[derive(Clone, Debug)]
+pub struct ModbusTableEntry {
+    pub addr: u8,
+    pub fc: u8,
+    pub start: u16,
+    pub quantity: u16,
+}
+
+fn parse_table_number(token: &str) -> Option<u32> {
+    match token.strip_prefix("0x").or_else(|| token.strip_prefix("0X")) {
+        Some(hex) => u32::from_str_radix(hex, 16).ok(),
+        None => token.parse::<u32>().ok(),
+    }
+}
+
+/// 解析批量轮询表文本：每行一条 `从机 功能码 起始 数量`，空白或逗号分隔。
+pub fn parse_table_entries(text: &str) -> Result<Vec<ModbusTableEntry>, String> {
+    let mut entries = Vec::new();
+    for (index, line) in text.lines().enumerate() {
+        let line_no = index + 1;
+        let tokens: Vec<&str> = line
+            .split(|c: char| c.is_whitespace() || c == ',' || c == '，')
+            .filter(|token| !token.is_empty())
+            .collect();
+        if tokens.is_empty() {
+            continue;
+        }
+        if tokens.len() != 4 {
+            return Err(format!(
+                "第 {line_no} 行：需要 4 项（从机 功能码 起始 数量）"
+            ));
+        }
+        let mut nums = [0u32; 4];
+        for (slot, token) in nums.iter_mut().zip(tokens) {
+            *slot =
+                parse_table_number(token).ok_or_else(|| format!("第 {line_no} 行：无效数值 {token}"))?;
+        }
+        let [addr, fc, start, quantity] = nums;
+        if !(1..=247).contains(&addr) {
+            return Err(format!("第 {line_no} 行：从机地址需在 1..=247"));
+        }
+        let max_qty = match fc {
+            1 | 2 => 2000,
+            3 | 4 => 125,
+            _ => return Err(format!("第 {line_no} 行：功能码仅支持 1/2/3/4")),
+        };
+        if start > 65535 {
+            return Err(format!("第 {line_no} 行：起始地址需在 0..=65535"));
+        }
+        if !(1..=max_qty).contains(&quantity) {
+            return Err(format!("第 {line_no} 行：数量需在 1..={max_qty}"));
+        }
+        entries.push(ModbusTableEntry {
+            addr: addr as u8,
+            fc: fc as u8,
+            start: start as u16,
+            quantity: quantity as u16,
+        });
+    }
+    Ok(entries)
+}
+
+/// 由表项构造读请求帧（01/02/03/04）。
+pub fn build_read_request(entry: &ModbusTableEntry) -> Result<Vec<u8>, String> {
+    if !(1..=247).contains(&entry.addr) {
+        return Err("从机地址需在 1..=247".to_string());
+    }
+    let max_qty = match entry.fc {
+        1 | 2 => 2000,
+        3 | 4 => 125,
+        other => return Err(format!("不支持的功能码 0x{other:02X}")),
+    };
+    if entry.quantity == 0 || entry.quantity > max_qty {
+        return Err(format!("数量需在 1..={max_qty}"));
+    }
+    let start = entry.start.to_be_bytes();
+    let qty = entry.quantity.to_be_bytes();
+    Ok(build_frame(
+        entry.addr,
+        entry.fc,
+        &[start[0], start[1], qty[0], qty[1]],
+    ))
+}
+
+/// 解码批量轮询请求对应的响应帧；返回位值（"1"/"0"）或寄存器值（"0xXXXX"）。
+pub fn decode_table_response(
+    entry: &ModbusTableEntry,
+    frame: &[u8],
+) -> Result<Vec<String>, String> {
+    if !crc_ok(frame) {
+        return Err("CRC 校验失败".to_string());
+    }
+    if frame.len() < 5 {
+        return Err("响应帧过短".to_string());
+    }
+    if frame[0] != entry.addr {
+        return Err(format!(
+            "从机地址不匹配: 期望 {} 实际 {}",
+            entry.addr, frame[0]
+        ));
+    }
+    let fc = frame[1];
+    if fc & 0x80 != 0 {
+        let code = frame[2];
+        return Err(format!("异常码 {code}（{}）", exception_meaning(code)));
+    }
+    if fc != entry.fc {
+        return Err(format!("功能码不匹配: 期望 {} 实际 {fc}", entry.fc));
+    }
+    let byte_count = frame[2] as usize;
+    let data = &frame[3..frame.len() - 2];
+    if data.len() != byte_count {
+        return Err(format!(
+            "字节数不匹配: 声明 {byte_count} 实际 {}",
+            data.len()
+        ));
+    }
+    let qty = entry.quantity as usize;
+    match fc {
+        1 | 2 => {
+            if byte_count != qty.div_ceil(8) {
+                return Err(format!(
+                    "字节数不匹配: 数量 {qty} 需要 {} 字节",
+                    qty.div_ceil(8)
+                ));
+            }
+            let mut values = Vec::with_capacity(qty);
+            for i in 0..qty {
+                let bit = (data[i / 8] >> (i % 8)) & 1;
+                values.push(if bit != 0 { "1" } else { "0" }.to_string());
+            }
+            Ok(values)
+        }
+        3 | 4 => {
+            if byte_count != qty * 2 {
+                return Err(format!(
+                    "字节数不匹配: 数量 {qty} 需要 {} 字节",
+                    qty * 2
+                ));
+            }
+            Ok((0..qty)
+                .map(|i| format!("0x{:04X}", be16(data, i * 2)))
+                .collect())
+        }
+        other => Err(format!("不支持的功能码 0x{other:02X}")),
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct ModbusFrame {
     #[allow(dead_code)]
@@ -288,23 +437,27 @@ fn describe_request(raw: &[u8]) -> (String, Vec<f32>) {
     (format!("从机 {addr} {body}"), Vec::new())
 }
 
+fn exception_meaning(code: u8) -> &'static str {
+    match code {
+        1 => "非法功能",
+        2 => "非法数据地址",
+        3 => "非法数据值",
+        4 => "从机设备故障",
+        5 => "确认",
+        6 => "从机设备忙",
+        8 => "存储奇偶校验错误",
+        10 => "网关路径不可用",
+        11 => "网关目标设备无响应",
+        _ => "未知异常",
+    }
+}
+
 fn describe_response(raw: &[u8]) -> (String, Vec<f32>) {
     let addr = raw[0];
     let fc = raw[1];
     if fc & 0x80 != 0 {
         let code = raw.get(2).copied().unwrap_or(0);
-        let meaning = match code {
-            1 => "非法功能",
-            2 => "非法数据地址",
-            3 => "非法数据值",
-            4 => "从机设备故障",
-            5 => "确认",
-            6 => "从机设备忙",
-            8 => "存储奇偶校验错误",
-            10 => "网关路径不可用",
-            11 => "网关目标设备无响应",
-            _ => "未知异常",
-        };
+        let meaning = exception_meaning(code);
         return (
             format!(
                 "从机 {addr} 异常响应: 功能码 {:02X} 异常码 {code}（{meaning}）",
@@ -1032,5 +1185,134 @@ mod tests {
         assert_eq!(store.registers[0], 9);
         let read = build_frame(0, 3, &[0, 0, 0, 1]);
         assert!(store.handle_request(&read).is_none());
+    }
+
+    #[test]
+    fn parse_table_entries_valid_and_invalid() {
+        let entries = parse_table_entries("1 3 0 10\n\n2,1,0x0010,8\n3 4 0xFFFF 1\n").unwrap();
+        assert_eq!(entries.len(), 3);
+        assert_eq!(
+            (entries[0].addr, entries[0].fc, entries[0].start, entries[0].quantity),
+            (1, 3, 0, 10)
+        );
+        assert_eq!(
+            (entries[1].addr, entries[1].fc, entries[1].start, entries[1].quantity),
+            (2, 1, 0x10, 8)
+        );
+        assert_eq!(
+            (entries[2].addr, entries[2].fc, entries[2].start, entries[2].quantity),
+            (3, 4, 0xFFFF, 1)
+        );
+        // 0x 功能码
+        let entries = parse_table_entries("1 0x03 0 2").unwrap();
+        assert_eq!(entries[0].fc, 3);
+        assert!(parse_table_entries("").unwrap().is_empty());
+
+        // 各类非法输入都带行号
+        for (text, needle) in [
+            ("1 3 0", "第 1 行"),
+            ("0 3 0 1", "第 1 行"),
+            ("248 3 0 1", "第 1 行"),
+            ("1 5 0 1", "第 1 行"),
+            ("1 3 0 0", "第 1 行"),
+            ("1 3 0 126", "第 1 行"),
+            ("1 1 0 2001", "第 1 行"),
+            ("1 3 65536 1", "第 1 行"),
+            ("1 3 abc 1", "第 1 行"),
+            ("1 3 0 1\n2 2 0 0", "第 2 行"),
+        ] {
+            let err = parse_table_entries(text).unwrap_err();
+            assert!(err.contains(needle), "{text:?} -> {err}");
+        }
+    }
+
+    #[test]
+    fn build_read_request_builds_and_validates() {
+        let entry = ModbusTableEntry {
+            addr: 1,
+            fc: 3,
+            start: 0,
+            quantity: 10,
+        };
+        assert_eq!(build_read_request(&entry).unwrap(), vec![0x01, 0x03, 0, 0, 0, 10, 0xC5, 0xCD]);
+
+        let coil = ModbusTableEntry {
+            addr: 2,
+            fc: 1,
+            start: 0x10,
+            quantity: 8,
+        };
+        assert_eq!(
+            build_read_request(&coil).unwrap(),
+            build_frame(2, 1, &[0, 0x10, 0, 8])
+        );
+
+        let bad_fc = ModbusTableEntry { fc: 5, ..entry.clone() };
+        assert!(build_read_request(&bad_fc).is_err());
+        let bad_addr = ModbusTableEntry { addr: 0, ..entry.clone() };
+        assert!(build_read_request(&bad_addr).is_err());
+        let bad_qty = ModbusTableEntry { quantity: 126, ..entry };
+        assert!(build_read_request(&bad_qty).is_err());
+    }
+
+    #[test]
+    fn decode_table_responses() {
+        // 线圈：LSB 在前，数量 10 -> 2 字节
+        let coils = ModbusTableEntry {
+            addr: 1,
+            fc: 1,
+            start: 0,
+            quantity: 10,
+        };
+        let resp = build_frame(1, 1, &[2, 0b0000_0101, 0b0000_0001]);
+        assert_eq!(
+            decode_table_response(&coils, &resp).unwrap(),
+            vec!["1", "0", "1", "0", "0", "0", "0", "0", "1", "0"]
+        );
+
+        // 离散输入
+        let inputs = ModbusTableEntry { fc: 2, ..coils.clone() };
+        let resp = build_frame(1, 2, &[2, 0b1000_0000, 0b0000_0001]);
+        let values = decode_table_response(&inputs, &resp).unwrap();
+        assert_eq!(values.len(), 10);
+        assert_eq!(&values[..2], &["0", "0"]);
+        assert_eq!(values[7], "1");
+        assert_eq!(values[8], "1");
+
+        // 保持/输入寄存器：大端 u16 -> 0xXXXX
+        let regs = ModbusTableEntry {
+            addr: 1,
+            fc: 3,
+            start: 0,
+            quantity: 2,
+        };
+        let resp = build_frame(1, 3, &[4, 0x00, 0x2A, 0x12, 0x34]);
+        assert_eq!(
+            decode_table_response(&regs, &resp).unwrap(),
+            vec!["0x002A", "0x1234"]
+        );
+        let input_regs = ModbusTableEntry {
+            fc: 4,
+            quantity: 1,
+            ..regs.clone()
+        };
+        let resp = build_frame(1, 4, &[2, 0, 7]);
+        assert_eq!(decode_table_response(&input_regs, &resp).unwrap(), vec!["0x0007"]);
+
+        // 异常响应
+        let exc = build_frame(1, 0x83, &[2]);
+        let err = decode_table_response(&regs, &exc).unwrap_err();
+        assert!(err.contains("异常码 2") && err.contains("非法数据地址"), "{err}");
+
+        // CRC 错误、功能码不匹配、字节数不匹配
+        let mut bad_crc = build_frame(1, 3, &[2, 0, 7]);
+        *bad_crc.last_mut().unwrap() ^= 0xFF;
+        assert!(decode_table_response(&regs, &bad_crc).is_err());
+        let mismatched = build_frame(1, 4, &[2, 0, 7]);
+        assert!(decode_table_response(&regs, &mismatched).is_err());
+        let short = build_frame(1, 3, &[2, 0, 7]);
+        assert!(decode_table_response(&regs, &short).is_err());
+        let wrong_len = build_frame(1, 1, &[1, 0b1010_1010]);
+        assert!(decode_table_response(&coils, &wrong_len).is_err());
     }
 }

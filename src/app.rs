@@ -20,6 +20,7 @@ use crate::ui::auto_reply::auto_reply_dialog_ui;
 use crate::ui::highlight::highlight_dialog_ui;
 use crate::ui::history::history_dialog_ui;
 use crate::ui::modbus_slave::modbus_slave_dialog_ui;
+use crate::ui::modbus_table::modbus_table_dialog_ui;
 use crate::ui::rename::rename_session_dialog_ui;
 use crate::ui::script::script_dialog_ui;
 use crate::ui::settings::settings_ui;
@@ -1515,6 +1516,7 @@ impl cpui::App for App {
         if let Some(session) = self.sessions.get_mut(active_idx) {
             auto_reply_dialog_ui(ui, session);
             modbus_slave_dialog_ui(ui, session);
+            modbus_table_dialog_ui(ui, session);
             script_dialog_ui(ui, session);
             highlight_dialog_ui(ui, session);
             history_dialog_ui(
@@ -1544,6 +1546,7 @@ impl cpui::App for App {
                 session.batch_tick(),
                 session.file_tick(),
                 session.modbus_poll_tick(),
+                session.modbus_table_tick(),
                 session.auto_reply_tick(),
             ] {
                 if let Some((delay, sent)) = result {

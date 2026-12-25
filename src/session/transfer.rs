@@ -348,4 +348,45 @@ impl Session {
         }
     }
 
+    /// 驱动 Modbus 批量轮询表；返回 (距离下次发送的时间, 本帧是否已发送/更新)。
+    pub fn modbus_table_tick(&mut self) -> Option<(Duration, bool)> {
+        if !self.modbus_table_poll
+            || !self.is_open()
+            || self.protocol != Protocol::ModbusRtu
+            || self.modbus_slave
+            || self.modbus_table_entries.is_empty()
+        {
+            self.modbus_table_next = None;
+            self.modbus_table_pending = None;
+            return None;
+        }
+        let interval = Duration::from_millis(self.modbus_table_ms.max(50) as u64);
+        let now = Instant::now();
+        let next = match self.modbus_table_next {
+            None => {
+                self.modbus_table_next = Some(now + interval);
+                return Some((interval, false));
+            }
+            Some(next) => next,
+        };
+        if now < next {
+            return Some((next - now, false));
+        }
+        let index = self.modbus_table_index % self.modbus_table_entries.len();
+        let entry = self.modbus_table_entries[index].clone();
+        match build_read_request(&entry) {
+            Ok(frame) => {
+                self.send_bytes(frame);
+                self.modbus_table_pending = Some(index);
+            }
+            Err(e) => {
+                if let Some(status) = self.modbus_table_status.get_mut(index) {
+                    *status = e;
+                }
+            }
+        }
+        self.modbus_table_index = (index + 1) % self.modbus_table_entries.len();
+        self.modbus_table_next = Some(now + interval);
+        Some((interval, true))
+    }
 }

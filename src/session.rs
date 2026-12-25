@@ -8,7 +8,10 @@ use std::time::{Duration, Instant};
 use chrono::{Local, TimeZone};
 use regex::Regex;
 
-use crate::modbus::{ModbusBuilder, ModbusParser, SlaveStore};
+use crate::modbus::{
+    ModbusBuilder, ModbusParser, ModbusTableEntry, SlaveStore, build_read_request,
+    decode_table_response, parse_table_entries,
+};
 pub use crate::session_types::*;
 use crate::spectrum::SpectrumWindow;
 use crate::storage::SessionState;
@@ -186,6 +189,17 @@ pub struct Session {
     pub(crate) modbus_slave_store: SlaveStore,
     pub modbus_slave_error: Option<String>,
     modbus_slave_rx: ModbusParser,
+    /// Modbus 批量轮询表：多条读请求按顺序定时发送并展示结果。
+    pub modbus_table_poll: bool,
+    pub modbus_table_ms: u32,
+    pub modbus_table_text: String,
+    pub modbus_table_error: Option<String>,
+    pub modbus_table_entries: Vec<ModbusTableEntry>,
+    pub modbus_table_values: Vec<Vec<String>>,
+    pub modbus_table_status: Vec<String>,
+    pub modbus_table_next: Option<Instant>,
+    pub modbus_table_index: usize,
+    pub modbus_table_pending: Option<usize>,
 
     pub last_error: Option<String>,
     /// 待显示的一次性错误提示。
@@ -308,6 +322,16 @@ impl Session {
             modbus_slave_store: SlaveStore::default(),
             modbus_slave_error: None,
             modbus_slave_rx: ModbusParser::new(true),
+            modbus_table_poll: false,
+            modbus_table_ms: 1000,
+            modbus_table_text: String::new(),
+            modbus_table_error: None,
+            modbus_table_entries: Vec::new(),
+            modbus_table_values: Vec::new(),
+            modbus_table_status: Vec::new(),
+            modbus_table_next: None,
+            modbus_table_index: 0,
+            modbus_table_pending: None,
             last_error: None,
             toast: None,
         }
@@ -358,6 +382,9 @@ impl Session {
             modbus_slave_addr: self.modbus_slave_addr,
             modbus_slave_regs_text: self.modbus_slave_regs_text.clone(),
             modbus_slave_coils_text: self.modbus_slave_coils_text.clone(),
+            modbus_table_poll: self.modbus_table_poll,
+            modbus_table_ms: self.modbus_table_ms,
+            modbus_table_text: self.modbus_table_text.clone(),
         }
     }
 
@@ -408,6 +435,10 @@ impl Session {
         self.modbus_slave_regs_text = state.modbus_slave_regs_text.clone();
         self.modbus_slave_coils_text = state.modbus_slave_coils_text.clone();
         self.apply_modbus_slave_data();
+        self.modbus_table_poll = state.modbus_table_poll;
+        self.modbus_table_ms = state.modbus_table_ms;
+        self.modbus_table_text = state.modbus_table_text.clone();
+        self.apply_modbus_table();
         self.reconnect_at = None;
         // 运行时状态保持默认
         self.status = Status::Closed;
@@ -589,6 +620,7 @@ impl Session {
         self.status = Status::Closed;
         self.signals = 0;
         self.next_auto = None;
+        self.modbus_table_pending = None;
         self.reconnect_at = None;
         if was_open {
             self.push_note("连接已关闭", EntryKind::Note);
@@ -924,6 +956,28 @@ impl Session {
                 let frames = self.modbus_rx.push(&bytes);
                 for frame in frames {
                     self.last_modbus = Some(frame.summary.clone());
+                    if let Some(index) = self.modbus_table_pending.take() {
+                        if index < self.modbus_table_entries.len() {
+                            match decode_table_response(
+                                &self.modbus_table_entries[index],
+                                &frame.raw,
+                            ) {
+                                Ok(values) => {
+                                    if let Some(slot) = self.modbus_table_values.get_mut(index) {
+                                        *slot = values;
+                                    }
+                                    if let Some(status) = self.modbus_table_status.get_mut(index) {
+                                        status.clear();
+                                    }
+                                }
+                                Err(e) => {
+                                    if let Some(status) = self.modbus_table_status.get_mut(index) {
+                                        *status = e;
+                                    }
+                                }
+                            }
+                        }
+                    }
                     if self.numeric_viz() {
                         for value in frame.values {
                             self.wave.push(value);
@@ -964,6 +1018,22 @@ impl Session {
         self.modbus_slave_rx.reset();
         self.modbus_rx.reset();
         self.modbus_slave_error = None;
+    }
+
+    /// 解析批量轮询表并重置结果；解析失败时保留旧条目，仅记录错误。
+    pub fn apply_modbus_table(&mut self) {
+        match parse_table_entries(&self.modbus_table_text) {
+            Ok(entries) => {
+                self.modbus_table_values = vec![Vec::new(); entries.len()];
+                self.modbus_table_status = vec![String::new(); entries.len()];
+                self.modbus_table_entries = entries;
+                self.modbus_table_error = None;
+            }
+            Err(e) => self.modbus_table_error = Some(e),
+        }
+        self.modbus_table_next = None;
+        self.modbus_table_index = 0;
+        self.modbus_table_pending = None;
     }
 
     /// 直接向后台线程发送从站响应，不经过请求解析和发送前脚本。
