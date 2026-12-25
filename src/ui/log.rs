@@ -85,8 +85,8 @@ pub(crate) fn receive_toolbar_ui(
                 .small()
                 .disabled(selected_count == 0)
                 .tooltip(tr(
-                    "复制框选的日志行（鼠标悬停在日志区时 Ctrl+A 全选、Ctrl+C 复制）",
-                    "Copy selected log lines (with pointer over log: Ctrl+A selects all, Ctrl+C copies)",
+                    "复制框选的日志行；拖动日志文字可选中部分内容（Ctrl+C 或右键复制），拖动行号可选整行，Ctrl+A 全选",
+                    "Copy selected log rows; drag over log text to select partial text (Ctrl+C or right-click to copy), drag line numbers to select rows, Ctrl+A selects all",
                 ))
                 .clicked()
             {
@@ -440,6 +440,7 @@ pub(crate) fn log_ui(ui: &mut Ui<'_>, session: &mut Session, pending_import: &mu
     let shift = ui.input().shift;
     let mut pressed_row: Option<u64> = None;
     let mut hovered_row: Option<u64> = None;
+    let mut text_pressed = false;
 
     let rows = &session.rows;
     let auto_scroll = session.auto_scroll;
@@ -498,15 +499,26 @@ pub(crate) fn log_ui(ui: &mut Ui<'_>, session: &mut Session, pending_import: &mu
                     .text_sm()
                     .text_color(number_color)
                     .w(28.0);
-                ui.text(&entry.text)
+                let text_response = ui
+                    .text(&entry.text)
                     .mono()
                     .text_sm()
                     .text_color(color)
-                    .w_fill();
+                    .w_fill()
+                    .selectable()
+                    .response();
+                if pressed
+                    && ui
+                        .input()
+                        .pointer
+                        .is_some_and(|(x, y)| text_response.rect().contains(x, y))
+                {
+                    text_pressed = true;
+                }
             });
         if response.hovered() {
             hovered_row = Some(entry.id);
-            if pressed {
+            if pressed && !text_pressed {
                 pressed_row = Some(entry.id);
             }
         }
@@ -518,7 +530,12 @@ pub(crate) fn log_ui(ui: &mut Ui<'_>, session: &mut Session, pending_import: &mu
         .pointer
         .is_some_and(|(x, y)| list_response.rect().contains(x, y));
     session.log_hovered = hovered_row.is_some() || pointer_inside_list;
-    if let Some(id) = pressed_row {
+    if text_pressed {
+        // 在日志文字上按下：交给 cpui 文本选择，清空整行框选避免 Ctrl+C 冲突
+        session.log_sel_anchor = None;
+        session.log_sel_end = None;
+        session.log_selecting = false;
+    } else if let Some(id) = pressed_row {
         if shift && anchor_before.is_some() {
             session.log_sel_end = Some(id);
         } else {
