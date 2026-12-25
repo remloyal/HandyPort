@@ -685,15 +685,37 @@ pub(crate) fn modbus_ui(ui: &mut Ui<'_>, session: &mut Session) {
                 (4, tr("04 读输入寄存器", "04 Read Input Registers")),
                 (5, tr("05 写单个线圈", "05 Write Single Coil")),
                 (6, tr("06 写单个寄存器", "06 Write Single Register")),
+                (0x08, tr("08 诊断", "08 Diagnostics")),
                 (0x0F, tr("0F 写多个线圈", "0F Write Multiple Coils")),
                 (0x10, tr("10 写多个寄存器", "10 Write Multiple Registers")),
+                (0x11, tr("11 报告从站 ID", "11 Report Server ID")),
             ];
             ui.select(&mut session.modbus_build.fc, &fc_opts).w(185);
-            ui.text(tr("起始", "Start")).text_sm().muted();
-            ui.number_input(&mut session.modbus_build.start, 0..=65535)
-                .w(78)
-                .no_steppers();
+            if fc == 0x08 {
+                ui.text(tr("子功能", "Subfunction")).text_sm().muted();
+                ui.number_input(&mut session.modbus_build.start, 0..=65535)
+                    .w(70)
+                    .no_steppers()
+                    .tooltip(tr(
+                        "常用 0 = 返回查询数据",
+                        "Common: 0 = Return Query Data",
+                    ));
+            } else if fc != 0x11 {
+                ui.text(tr("起始", "Start")).text_sm().muted();
+                ui.number_input(&mut session.modbus_build.start, 0..=65535)
+                    .w(78)
+                    .no_steppers();
+            }
             match fc {
+                0x08 => {
+                    ui.text(tr("数据", "Data")).text_sm().muted();
+                    ui.number_input(&mut session.modbus_build.quantity, 0..=65535)
+                        .w(78)
+                        .no_steppers();
+                }
+                0x11 => {
+                    ui.text(tr("无参数，直接发送", "No parameters")).text_sm().muted();
+                }
                 5 => {
                     ui.text(tr("值", "Value")).text_sm().muted();
                     ui.number_input(&mut session.modbus_build.quantity, 0..=1)

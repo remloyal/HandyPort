@@ -283,7 +283,8 @@ impl ModbusParser {
         }
         if self.request {
             match fc {
-                1 | 2 | 3 | 4 | 5 | 6 => Expected::Known(8),
+                1 | 2 | 3 | 4 | 5 | 6 | 0x08 => Expected::Known(8),
+                0x11 => Expected::Known(4),
                 0x0F | 0x10 => {
                     if self.buf.len() < 7 {
                         Expected::NeedMore
@@ -312,7 +313,19 @@ impl ModbusParser {
                         }
                     }
                 }
-                5 | 6 | 0x0F | 0x10 => Expected::Known(8),
+                5 | 6 | 0x08 | 0x0F | 0x10 => Expected::Known(8),
+                0x11 => {
+                    if self.buf.len() < 3 {
+                        Expected::NeedMore
+                    } else {
+                        let byte_count = self.buf[2] as usize;
+                        if byte_count == 0 || byte_count > 250 {
+                            Expected::Known(0)
+                        } else {
+                            Expected::Known(5 + byte_count)
+                        }
+                    }
+                }
                 _ => Expected::Unknown,
             }
         }
@@ -432,6 +445,13 @@ fn describe_request(raw: &[u8]) -> (String, Vec<f32>) {
                 values.join(", ")
             )
         }
+        0x08 => {
+            let sub = be16(payload, 0);
+            let data = be16(payload, 2);
+            let name = if sub == 0 { "（返回查询数据）" } else { "" };
+            format!("诊断 子功能 0x{sub:04X} 数据 0x{data:04X}{name}")
+        }
+        0x11 => "报告从站 ID".to_string(),
         _ => format!("功能码 0x{fc:02X}（未支持的请求）"),
     };
     (format!("从机 {addr} {body}"), Vec::new())
@@ -537,6 +557,37 @@ fn describe_response(raw: &[u8]) -> (String, Vec<f32>) {
                 Vec::new(),
             )
         }
+        0x08 => {
+            let sub = be16(payload, 0);
+            let data = be16(payload, 2);
+            (
+                format!("从机 {addr} 诊断响应 子功能 0x{sub:04X} 数据 0x{data:04X}"),
+                Vec::new(),
+            )
+        }
+        0x11 => {
+            let byte_count = raw.get(2).copied().unwrap_or(0) as usize;
+            let data = payload.get(1..).unwrap_or(&[]);
+            let server_id = data.first().copied().unwrap_or(0);
+            let state = match data.get(1).copied().unwrap_or(0) {
+                0xFF => "ON",
+                0x00 => "OFF",
+                _ => "未知",
+            };
+            let extra: Vec<String> = data
+                .iter()
+                .skip(2)
+                .take(byte_count.saturating_sub(2))
+                .map(|b| format!("{b:02X}"))
+                .collect();
+            (
+                format!(
+                    "从机 {addr} 报告从站 ID: 设备 ID 0x{server_id:02X} 运行状态 {state} 附加数据 [{}]",
+                    extra.join(" ")
+                ),
+                Vec::new(),
+            )
+        }
         _ => (format!("从机 {addr} 功能码 0x{fc:02X} 响应"), Vec::new()),
     }
 }
@@ -546,8 +597,9 @@ fn describe_response(raw: &[u8]) -> (String, Vec<f32>) {
 pub struct ModbusBuilder {
     pub addr: u8,
     pub fc: u8,
+    /// 08 为子功能，其余为起始地址。
     pub start: u16,
-    /// 03/04 为数量，06 为写入值。
+    /// 03/04 为数量，06 为写入值，08 为数据值。
     pub quantity: u16,
     /// 0x10 的写入寄存器值，逗号/空格分隔，支持 0x 前缀。
     pub values_text: String,
@@ -629,6 +681,11 @@ impl ModbusBuilder {
                 }
                 Ok(build_frame(self.addr, 0x10, &payload))
             }
+            0x08 => {
+                let data = self.quantity.to_be_bytes();
+                Ok(build_frame(self.addr, 0x08, &[start[0], start[1], data[0], data[1]]))
+            }
+            0x11 => Ok(build_frame(self.addr, 0x11, &[])),
             other => Err(format!("不支持的功能码 0x{other:02X}")),
         }
     }
@@ -829,6 +886,21 @@ impl SlaveStore {
                 body.extend_from_slice(&qty_u16.to_be_bytes());
                 reply(0x10, &body)
             }
+            0x08 => {
+                if payload.len() != 4 {
+                    return exception(3);
+                }
+                // 仅支持子功能 0：返回查询数据（回显请求）
+                if be16(payload, 0) != 0 {
+                    return exception(1);
+                }
+                if broadcast {
+                    None
+                } else {
+                    Some(request.to_vec())
+                }
+            }
+            0x11 => reply(0x11, &[0x02, 0x01, 0xFF]),
             _ => exception(1),
         }
     }
@@ -920,6 +992,74 @@ mod tests {
         let frames = parser.push(&data);
         assert_eq!(frames.len(), 1);
         assert_eq!(frames[0].values, vec![42.0]);
+    }
+
+    #[test]
+    fn parses_diagnostics_and_report_server_id() {
+        // 08 请求与响应同形
+        let frame = build_frame(1, 0x08, &[0, 0, 0x12, 0x34]);
+        let mut req_parser = ModbusParser::new(true);
+        let frames = req_parser.push(&frame);
+        assert_eq!(frames.len(), 1);
+        assert!(frames[0].summary.contains("诊断 子功能 0x0000 数据 0x1234"));
+        assert!(frames[0].summary.contains("返回查询数据"));
+
+        let mut resp_parser = ModbusParser::new(false);
+        let frames = resp_parser.push(&frame);
+        assert_eq!(frames.len(), 1);
+        assert!(frames[0].summary.contains("诊断响应 子功能 0x0000 数据 0x1234"));
+
+        // 11 请求固定 4 字节
+        let req = build_frame(2, 0x11, &[]);
+        let mut parser = ModbusParser::new(true);
+        let frames = parser.push(&req);
+        assert_eq!(frames.len(), 1);
+        assert!(frames[0].summary.contains("从机 2 报告从站 ID"));
+
+        // 11 响应按 byte_count 等待完整帧
+        let resp = build_frame(1, 0x11, &[0x02, 0x01, 0xFF]);
+        let mut parser = ModbusParser::new(false);
+        let mut frames = Vec::new();
+        for byte in &resp[..resp.len() - 1] {
+            frames.extend(parser.push(&[*byte]));
+            assert!(frames.is_empty());
+        }
+        frames.extend(parser.push(&resp[resp.len() - 1..]));
+        assert_eq!(frames.len(), 1);
+        assert!(frames[0].summary.contains("设备 ID 0x01"));
+        assert!(frames[0].summary.contains("运行状态 ON"));
+        assert!(frames[0].summary.contains("附加数据 []"));
+
+        // 带附加数据
+        let resp = build_frame(1, 0x11, &[0x04, 0x02, 0x00, 0xAA, 0xBB]);
+        let frames = parser.push(&resp);
+        assert_eq!(frames.len(), 1);
+        assert!(frames[0].summary.contains("设备 ID 0x02"));
+        assert!(frames[0].summary.contains("运行状态 OFF"));
+        assert!(frames[0].summary.contains("附加数据 [AA BB]"));
+
+        // byte_count = 0 视为非法并重同步
+        let mut parser = ModbusParser::new(false);
+        let frames = parser.push(&[0x01, 0x11, 0x00, 0x00, 0x00]);
+        assert!(frames.is_empty());
+    }
+
+    #[test]
+    fn builder_builds_diagnostics_and_report_server_id() {
+        let mut b = ModbusBuilder::default();
+        b.fc = 0x08;
+        b.start = 0;
+        b.quantity = 0x1234;
+        let frame = b.build().unwrap();
+        assert_eq!(frame, vec![0x01, 0x08, 0x00, 0x00, 0x12, 0x34, 0xED, 0x7C]);
+        assert_eq!(frame.len(), 8);
+        assert!(crc_ok(&frame));
+
+        b.fc = 0x11;
+        let frame = b.build().unwrap();
+        assert_eq!(frame, vec![0x01, 0x11, 0xC0, 0x2C]);
+        assert_eq!(frame.len(), 4);
+        assert!(crc_ok(&frame));
     }
 
     #[test]
@@ -1051,6 +1191,36 @@ mod tests {
             store.handle_request(&req).unwrap(),
             build_frame(1, 1, &[1, 0b0000_1011])
         );
+    }
+
+    #[test]
+    fn slave_diagnostics_and_report_server_id() {
+        let mut store = SlaveStore::default();
+        // 08 子功能 0 回显请求；广播不响应
+        let req = build_frame(1, 0x08, &[0, 0, 0x12, 0x34]);
+        assert_eq!(store.handle_request(&req).unwrap(), req);
+        let broadcast = build_frame(0, 0x08, &[0, 0, 0, 0]);
+        assert!(store.handle_request(&broadcast).is_none());
+        // 其他子功能 -> 非法功能；负载长度错误 -> 非法数据值
+        let req = build_frame(1, 0x08, &[0, 1, 0, 0]);
+        assert_eq!(
+            store.handle_request(&req).unwrap(),
+            build_frame(1, 0x88, &[1])
+        );
+        let req = build_frame(1, 0x08, &[0, 0, 0]);
+        assert_eq!(
+            store.handle_request(&req).unwrap(),
+            build_frame(1, 0x88, &[3])
+        );
+
+        // 11 报告从站 ID；广播不响应
+        let req = build_frame(1, 0x11, &[]);
+        assert_eq!(
+            store.handle_request(&req).unwrap(),
+            build_frame(1, 0x11, &[0x02, 0x01, 0xFF])
+        );
+        let broadcast = build_frame(0, 0x11, &[]);
+        assert!(store.handle_request(&broadcast).is_none());
     }
 
     #[test]

@@ -1096,6 +1096,35 @@
     }
 
     #[test]
+    fn modbus_slave_echoes_diagnostics_and_reports_server_id() {
+        let mut session = Session::new(1, "测试".to_string());
+        session.protocol = Protocol::ModbusRtu;
+        session.modbus_slave = true;
+        session.status = Status::Open("测试".to_string());
+        let (tx, rx) = std::sync::mpsc::channel();
+        session.cmd_tx = Some(tx);
+
+        // 08 子功能 0 回显请求
+        let req = crate::modbus::build_frame(1, 0x08, &[0, 0, 0x12, 0x34]);
+        session.on_rx(req.clone(), None);
+        match rx.try_recv().unwrap() {
+            WorkerCmd::Write(data) => assert_eq!(data, req),
+            _ => panic!("应回显诊断请求"),
+        }
+
+        // 11 返回固定从站 ID 响应
+        let req = crate::modbus::build_frame(1, 0x11, &[]);
+        session.on_rx(req, None);
+        match rx.try_recv().unwrap() {
+            WorkerCmd::Write(data) => assert_eq!(
+                data,
+                crate::modbus::build_frame(1, 0x11, &[0x02, 0x01, 0xFF])
+            ),
+            _ => panic!("应发送报告从站 ID 响应"),
+        }
+    }
+
+    #[test]
     fn modbus_slave_state_roundtrip_and_defaults() {
         let state: SessionState = serde_json::from_str(r#"{"title":"t"}"#).unwrap();
         assert!(!state.modbus_slave);
