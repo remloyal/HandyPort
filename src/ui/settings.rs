@@ -281,8 +281,8 @@ fn shortcuts_tab(ui: &mut Ui<'_>) {
     ui.text(tr("快捷键", "Shortcuts")).text_sm().muted();
     for line in [
         tr(
-            "Ctrl+Q 打开/关闭当前串口    Ctrl+T 收起/展开发送栏",
-            "Ctrl+Q Open/close port    Ctrl+T Collapse/expand send panel",
+            "Ctrl+K 命令面板    Ctrl+Q 打开/关闭当前串口    Ctrl+T 收起/展开发送栏",
+            "Ctrl+K Command palette    Ctrl+Q Open/close port    Ctrl+T Collapse/expand send panel",
         ),
         tr(
             "Alt+Q 全屏    Alt+T 窗口置顶    Alt+W 滚屏/固定",

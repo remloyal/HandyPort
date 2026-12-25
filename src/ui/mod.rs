@@ -8,6 +8,7 @@ pub mod history;
 pub mod log;
 pub mod modbus_slave;
 pub mod modbus_table;
+pub mod palette;
 pub mod rename;
 pub mod script;
 pub mod send;

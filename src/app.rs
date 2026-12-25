@@ -3,7 +3,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use cpui::{Appearance, IconName, Key, Shortcut, Ui};
+use cpui::{Appearance, FileDialog, IconName, Key, Shortcut, Ui};
 
 use crate::session::{
     DEFAULT_TIME_FORMAT, EntryKind, Kind, Protocol, Session, Status, VizMode, is_valid_time_format,
@@ -27,7 +27,8 @@ use crate::ui::rename::rename_session_dialog_ui;
 use crate::ui::script::script_dialog_ui;
 use crate::ui::send_templates::send_templates_dialog_ui;
 use crate::ui::settings::settings_ui;
-use crate::ui::log::{log_ui, receive_toolbar_ui};
+use crate::ui::log::{log_ui, receive_toolbar_ui, upload_log};
+use crate::ui::palette::{PaletteAction, command_palette_ui};
 use crate::ui::selection_background;
 use crate::ui::send::{custom_ui, modbus_ui, send_ui};
 use crate::ui::viz::{curve_ui, image_ui, spectrum_ui, values_ui};
@@ -95,6 +96,7 @@ pub struct App {
     send_template_original: Option<String>,
     send_template_editing: bool,
     pub(crate) upload_url: String,
+    palette_query: String,
     pub(crate) appearance_choice: u8,
     pub(crate) theme_accent: String,
     pub(crate) theme_accent_hex: String,
@@ -323,6 +325,7 @@ impl Default for App {
             send_template_original: None,
             send_template_editing: false,
             upload_url: config.upload_url,
+            palette_query: String::new(),
             appearance_choice,
             theme_accent: config.theme_accent,
             theme_accent_hex: config.theme_accent_hex,
@@ -587,38 +590,176 @@ impl App {
             });
     }
 
-    fn handle_shortcuts(&mut self, ui: &mut Ui<'_>) {
+    /// 打开/关闭当前会话连接（串口、网络或 HID）。
+    fn toggle_connection(&mut self) {
         let idx = self.active_index();
-        // Ctrl+Q 打开/关闭当前串口或 HID
-        if ui.shortcut_pressed(Shortcut::new('q').ctrl()) {
-            if self.sessions.get(idx).is_some_and(|s| s.kind == Kind::Hid) && !self.hid.loaded {
-                refresh_hid(&mut self.hid);
+        if self.sessions.get(idx).is_some_and(|s| s.kind == Kind::Hid) && !self.hid.loaded {
+            refresh_hid(&mut self.hid);
+        }
+        let wake = self.wake.clone();
+        let hid_devices = self.hid.devices.clone();
+        if let Some(session) = self.sessions.get_mut(idx) {
+            if session.is_open() {
+                session.close();
+            } else {
+                match session.kind {
+                    Kind::Com => session.open_com(&wake),
+                    Kind::Net => session.open_net(&wake),
+                    Kind::Hid => match hid_devices
+                        .iter()
+                        .find(|d| d.path_key == session.hid.device_path)
+                    {
+                        Some(entry) => session.open_hid(entry, &wake),
+                        None => {
+                            let message =
+                                tr("请选择 HID 设备", "Please select a HID device").to_string();
+                            session.last_error = Some(message.clone());
+                            session.toast = Some(message.clone());
+                            session.status = Status::Error(message.clone());
+                            session.push_note(message, EntryKind::Error);
+                        }
+                    },
+                }
             }
-            let wake = self.wake.clone();
-            let hid_devices = self.hid.devices.clone();
-            if let Some(session) = self.sessions.get_mut(idx) {
-                if session.is_open() {
-                    session.close();
-                } else {
-                    match session.kind {
-                        Kind::Com => session.open_com(&wake),
-                        Kind::Net => session.open_net(&wake),
-                        Kind::Hid => match hid_devices
-                            .iter()
-                            .find(|d| d.path_key == session.hid.device_path)
-                        {
-                            Some(entry) => session.open_hid(entry, &wake),
-                            None => {
-                                let message = tr("请选择 HID 设备", "Please select a HID device").to_string();
-                                session.last_error = Some(message.clone());
-                                session.toast = Some(message.clone());
-                                session.status = Status::Error(message.clone());
-                                session.push_note(message, EntryKind::Error);
-                            }
-                        },
+        }
+    }
+
+    /// 执行命令面板选中的动作。
+    fn apply_palette_action(&mut self, ui: &mut Ui<'_>, action: PaletteAction) {
+        use PaletteAction::*;
+        let idx = self.active_index();
+        match action {
+            NewSession => self.add_session(),
+            DuplicateSession => {
+                if let Some(session) = self.sessions.get(idx) {
+                    self.duplicate_requested = Some(session.id);
+                }
+            }
+            RenameSession => {
+                if let Some(session) = self.sessions.get(idx) {
+                    self.rename_target = Some(session.id);
+                    self.rename_text = session.title.clone();
+                }
+                ui.open_dialog("rename_session");
+            }
+            ToggleConnection => self.toggle_connection(),
+            ClearLog => {
+                if let Some(session) = self.sessions.get_mut(idx) {
+                    session.clear_log();
+                }
+            }
+            TogglePause => {
+                if let Some(session) = self.sessions.get_mut(idx) {
+                    session.paused = !session.paused;
+                }
+            }
+            OpenSaveLog => {
+                if let Some(session) = self.sessions.get(idx) {
+                    self.pending_save = Some(session.id);
+                    ui.show_file_dialog(
+                        "save_log",
+                        FileDialog::save_file()
+                            .filter(tr("文本日志", "Text logs"), &["txt", "log"])
+                            .file_name("serial_log.txt"),
+                    );
+                }
+            }
+            OpenExportHtml => {
+                if let Some(session) = self.sessions.get(idx) {
+                    self.pending_export_html = Some(session.id);
+                    ui.show_file_dialog(
+                        "export_html",
+                        FileDialog::save_file()
+                            .filter(tr("HTML 网页", "HTML pages"), &["html", "htm"])
+                            .file_name("serial_log.html"),
+                    );
+                }
+            }
+            OpenExportLogCsv => {
+                if let Some(session) = self.sessions.get(idx) {
+                    self.pending_export_log_csv = Some(session.id);
+                    ui.show_file_dialog(
+                        "export_log_csv",
+                        FileDialog::save_file()
+                            .filter(tr("CSV 文件", "CSV files"), &["csv"])
+                            .file_name("serial_log.csv"),
+                    );
+                }
+            }
+            UploadLog => {
+                if let Some(session) = self.sessions.get_mut(idx) {
+                    upload_log(ui, session, &mut self.share, &mut self.upload_url);
+                }
+            }
+            OpenSettings => ui.open_dialog("settings"),
+            OpenCommands => ui.open_dialog("commands"),
+            OpenConfigTemplates => ui.open_dialog("config_templates"),
+            OpenSendTemplates => ui.open_dialog("send_templates"),
+            OpenHistory => ui.open_dialog("history"),
+            OpenAutoReply => ui.open_dialog("auto_reply"),
+            OpenScript => ui.open_dialog("script"),
+            OpenHighlight => ui.open_dialog("highlight_rules"),
+            OpenModbusTable => ui.open_dialog("modbus_table"),
+            OpenModbusSlave => ui.open_dialog("modbus_slave"),
+            ToggleAlwaysOnTop => {
+                self.always_on_top = !self.always_on_top;
+                self.persist_config();
+            }
+            ToggleFullscreen => {
+                self.fullscreen = !self.fullscreen;
+                ui.set_fullscreen(self.fullscreen);
+            }
+            ToggleSendCollapsed => self.send_collapsed = !self.send_collapsed,
+            SwitchVizLog
+            | SwitchVizCurve
+            | SwitchVizValues
+            | SwitchVizSpectrum
+            | SwitchVizImage => {
+                let viz = match action {
+                    SwitchVizCurve => VizMode::Curve,
+                    SwitchVizValues => VizMode::Values,
+                    SwitchVizSpectrum => VizMode::Spectrum,
+                    SwitchVizImage => VizMode::Image,
+                    _ => VizMode::Off,
+                };
+                if let Some(session) = self.sessions.get_mut(idx) {
+                    session.viz = viz;
+                    match viz {
+                        VizMode::Curve | VizMode::Values | VizMode::Spectrum => {
+                            session.apply_wave_rule()
+                        }
+                        VizMode::Image => session.clear_image(),
+                        VizMode::Off => {}
                     }
                 }
             }
+            ProtocolRaw | ProtocolModbus | ProtocolCustom => {
+                let protocol = match action {
+                    ProtocolModbus => Protocol::ModbusRtu,
+                    ProtocolCustom => Protocol::Custom,
+                    _ => Protocol::Raw,
+                };
+                if let Some(session) = self.sessions.get_mut(idx) {
+                    session.protocol = protocol;
+                    session.reset_protocol();
+                    if session.numeric_viz() {
+                        session.rebuild_wave_from_log();
+                    }
+                }
+            }
+        }
+    }
+
+    fn handle_shortcuts(&mut self, ui: &mut Ui<'_>) {
+        let idx = self.active_index();
+        // Ctrl+K 打开命令面板
+        if ui.shortcut_pressed(Shortcut::new('k').ctrl()) {
+            self.palette_query.clear();
+            ui.open_dialog("command_palette");
+        }
+        // Ctrl+Q 打开/关闭当前串口或 HID
+        if ui.shortcut_pressed(Shortcut::new('q').ctrl()) {
+            self.toggle_connection();
         }
         if ui.shortcut_pressed(Shortcut::new('t').ctrl()) {
             self.send_collapsed = !self.send_collapsed;
@@ -678,7 +819,10 @@ impl App {
             .text_sm()
             .muted();
             let mut remove: Option<usize> = None;
-            for index in 0..self.commands.len() {
+            let mut move_up: Option<usize> = None;
+            let mut move_down: Option<usize> = None;
+            let count = self.commands.len();
+            for index in 0..count {
                 ui.row().w_fill().gap(6.0).items_center().children(|ui| {
                     ui.text_input(&mut self.commands[index].0)
                         .w(96)
@@ -687,6 +831,26 @@ impl App {
                         .w(260)
                         .mono()
                         .placeholder(tr("发送内容", "Payload"));
+                    if ui
+                        .button("↑")
+                        .small()
+                        .ghost()
+                        .disabled(index == 0)
+                        .tooltip(tr("上移", "Move Up"))
+                        .clicked()
+                    {
+                        move_up = Some(index);
+                    }
+                    if ui
+                        .button("↓")
+                        .small()
+                        .ghost()
+                        .disabled(index + 1 >= count)
+                        .tooltip(tr("下移", "Move Down"))
+                        .clicked()
+                    {
+                        move_down = Some(index);
+                    }
                     if ui.button(tr("删除", "Delete")).small().clicked() {
                         remove = Some(index);
                     }
@@ -694,6 +858,18 @@ impl App {
             }
             if let Some(index) = remove {
                 self.commands.remove(index);
+            }
+            if let Some(index) = move_up {
+                if index > 0 && index < self.commands.len() {
+                    self.commands.swap(index, index - 1);
+                    save = true;
+                }
+            }
+            if let Some(index) = move_down {
+                if index + 1 < self.commands.len() {
+                    self.commands.swap(index, index + 1);
+                    save = true;
+                }
             }
             ui.row().w_fill().gap(8.0).items_center().children(|ui| {
                 if ui
@@ -1592,6 +1768,10 @@ impl cpui::App for App {
                         }
                     });
             });
+
+        if let Some(action) = command_palette_ui(ui, &mut self.palette_query) {
+            self.apply_palette_action(ui, action);
+        }
 
         if let Some(id) = self.duplicate_requested.take() {
             self.duplicate_session(id);
