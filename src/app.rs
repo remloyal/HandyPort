@@ -14,9 +14,9 @@ use crate::shortcuts::{
     KeyBinding, ShortcutAction, ShortcutConfig, load_shortcuts, save_shortcuts,
 };
 use crate::storage::{
-    AppState, Config, ConfigBundle, ConfigTemplate, SendHistory, SendTemplate, SendTemplateItem,
-    load_commands, load_config_templates, load_send_templates, load_state, save_commands,
-    save_state,
+    AppState, Config, ConfigBundle, ConfigTemplate, QuickCommand, SendHistory, SendTemplate,
+    SendTemplateItem, load_commands, load_config_templates, load_send_templates, load_state,
+    save_commands, save_state,
 };
 use crate::transport::{HidEntry, PortEntry, WakeSlot, list_ports};
 use crate::ui::connection::{connection_ui, refresh_hid};
@@ -113,7 +113,7 @@ pub struct App {
     pub(crate) language: String,
     pub(crate) settings_tab: u8,
     pub(crate) time_format: String,
-    commands: Vec<(String, String)>,
+    commands: Vec<QuickCommand>,
     send_collapsed: bool,
     pub(crate) shortcuts: ShortcutConfig,
     pub(crate) shortcut_capture: Option<ShortcutAction>,
@@ -913,11 +913,14 @@ impl App {
             let count = self.commands.len();
             for index in 0..count {
                 ui.row().w_fill().gap(6.0).items_center().children(|ui| {
-                    ui.text_input(&mut self.commands[index].0)
-                        .w(96)
+                    ui.text_input(&mut self.commands[index].group)
+                        .w(64)
+                        .placeholder(tr("分组", "Group"));
+                    ui.text_input(&mut self.commands[index].name)
+                        .w(76)
                         .placeholder(tr("名称", "Name"));
-                    ui.text_input(&mut self.commands[index].1)
-                        .w(260)
+                    ui.text_input(&mut self.commands[index].payload)
+                        .w_fill()
                         .mono()
                         .placeholder(tr("发送内容", "Payload"));
                     if ui
@@ -966,10 +969,11 @@ impl App {
                     .small()
                     .clicked()
                 {
-                    self.commands.push((
-                        format!("{}{}", tr("命令", "Command "), self.commands.len() + 1),
-                        String::new(),
-                    ));
+                    self.commands.push(QuickCommand {
+                        group: String::new(),
+                        name: format!("{}{}", tr("命令", "Command "), self.commands.len() + 1),
+                        payload: String::new(),
+                    });
                 }
                 ui.spacer();
                 if ui.button(tr("关闭", "Close")).clicked() {

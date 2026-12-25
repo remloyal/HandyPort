@@ -2,7 +2,7 @@ use cpui::Ui;
 
 use crate::i18n::tr;
 use crate::session::{Kind, Protocol, Session};
-use crate::storage::{ConfigTemplate, SessionState, save_config_templates};
+use crate::storage::{ConfigTemplate, QuickCommand, SessionState, save_config_templates};
 
 fn template_summary(template: &ConfigTemplate) -> String {
     let protocol = match template.state.protocol {
@@ -27,17 +27,40 @@ fn template_summary(template: &ConfigTemplate) -> String {
     }
 }
 
-fn parse_edit_commands(text: &str) -> Vec<(String, String)> {
+/// 解析编辑框中的快捷命令：`分组/名称=内容`（分组可省略）。
+fn parse_edit_commands(text: &str) -> Vec<QuickCommand> {
     text.lines()
         .filter_map(|line| {
-            let (name, payload) = line.split_once('=')?;
-            let name = name.trim();
+            let (left, payload) = line.split_once('=')?;
+            let (group, name) = match left.split_once('/') {
+                Some((group, name)) => (group.trim(), name.trim()),
+                None => ("", left.trim()),
+            };
             if name.is_empty() {
                 return None;
             }
-            Some((name.to_string(), payload.trim().to_string()))
+            Some(QuickCommand {
+                group: group.to_string(),
+                name: name.to_string(),
+                payload: payload.trim().to_string(),
+            })
         })
         .collect()
+}
+
+/// 快捷命令转编辑文本：分组非空时写成 `分组/名称=内容`。
+fn format_edit_commands(commands: &[QuickCommand]) -> String {
+    commands
+        .iter()
+        .map(|command| {
+            if command.group.is_empty() {
+                format!("{}={}", command.name, command.payload)
+            } else {
+                format!("{}/{}={}", command.group, command.name, command.payload)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn clear_editor(
@@ -57,7 +80,7 @@ pub(crate) fn config_templates_dialog_ui(
     session: &mut Session,
     templates: &mut Vec<ConfigTemplate>,
     save_name: &mut String,
-    commands: &mut Vec<(String, String)>,
+    commands: &mut Vec<QuickCommand>,
     editing: &mut bool,
     edit_original: &mut Option<String>,
     edit_name: &mut String,
@@ -175,10 +198,13 @@ pub(crate) fn config_templates_dialog_ui(
                     .mono()
                     .w_fill()
                     .multiline(4)
-                    .placeholder(tr("名称=内容，每行一条", "Name=content, one per line"));
+                    .placeholder(tr(
+                        "分组/名称=内容（分组可省略），每行一条",
+                        "Group/Name=content (group optional), one per line",
+                    ));
                 ui.text(tr(
-                    "快捷命令格式：名称=内容，每行一条",
-                    "Quick command format: Name=content, one per line",
+                    "快捷命令格式：分组/名称=内容（分组可省略），每行一条",
+                    "Quick command format: Group/Name=content (group optional), one per line",
                 ))
                 .text_sm()
                 .muted();
@@ -243,12 +269,7 @@ pub(crate) fn config_templates_dialog_ui(
             *edit_original = Some(template.name.clone());
             *edit_name = template.name.clone();
             *edit_script = template.state.script_source.clone();
-            *edit_commands = template
-                .commands
-                .iter()
-                .map(|(name, payload)| format!("{name}={payload}"))
-                .collect::<Vec<_>>()
-                .join("\n");
+            *edit_commands = format_edit_commands(&template.commands);
             *editing = true;
         }
     }
@@ -274,5 +295,56 @@ pub(crate) fn config_templates_dialog_ui(
     }
     if persist {
         let _ = save_config_templates(templates);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_edit_commands_supports_optional_group() {
+        let commands = parse_edit_commands(
+            "AT=AT\n调试/设备类型 = AT+GETDEVTYPE: \n/无分组= X \n=空名\n无等号\n",
+        );
+        assert_eq!(
+            commands,
+            vec![
+                QuickCommand {
+                    group: String::new(),
+                    name: "AT".to_string(),
+                    payload: "AT".to_string(),
+                },
+                QuickCommand {
+                    group: "调试".to_string(),
+                    name: "设备类型".to_string(),
+                    payload: "AT+GETDEVTYPE:".to_string(),
+                },
+                QuickCommand {
+                    group: String::new(),
+                    name: "无分组".to_string(),
+                    payload: "X".to_string(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn edit_commands_roundtrip() {
+        let commands = vec![
+            QuickCommand {
+                group: "调试".to_string(),
+                name: "版本".to_string(),
+                payload: "AT+GMR".to_string(),
+            },
+            QuickCommand {
+                group: String::new(),
+                name: "AT".to_string(),
+                payload: "AT".to_string(),
+            },
+        ];
+        let text = format_edit_commands(&commands);
+        assert_eq!(text, "调试/版本=AT+GMR\nAT=AT");
+        assert_eq!(parse_edit_commands(&text), commands);
     }
 }

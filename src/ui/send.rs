@@ -5,7 +5,7 @@ use crate::session::{
     ChecksumKind, CustomRule, FrameMode, LineEnding, Session, custom_frame_config_error,
     format_hex_inline,
 };
-use crate::storage::SendHistory;
+use crate::storage::{QuickCommand, SendHistory};
 
 pub(crate) fn custom_ui(ui: &mut Ui<'_>, session: &mut Session) {
     let theme = ui.theme();
@@ -273,7 +273,7 @@ pub(crate) fn send_ui(
     ui: &mut Ui<'_>,
     session: &mut Session,
     history: &mut SendHistory,
-    commands: &[(String, String)],
+    commands: &[QuickCommand],
     pending_send_file: &mut Option<usize>,
 ) {
     let open = session.is_open();
@@ -294,18 +294,34 @@ pub(crate) fn send_ui(
                 .flex_wrap()
                 .children(|ui| {
                     ui.text(tr("快捷", "Quick")).text_sm().muted();
-                    for (name, payload) in commands {
-                        if ui
-                            .button(name.as_str())
-                            .small()
-                            .tooltip(payload.as_str())
-                            .clicked()
+                    // 按首次出现顺序分组；全部无分组时不显示额外标签
+                    let mut groups: Vec<(&str, Vec<&QuickCommand>)> = Vec::new();
+                    for command in commands {
+                        match groups
+                            .iter_mut()
+                            .find(|(group, _)| *group == command.group)
                         {
-                            session.send_text = payload.clone();
-                            if session.send_current() {
-                                let text = session.send_text.clone();
-                                history.record(&text);
-                                session.history_index = 0;
+                            Some((_, items)) => items.push(command),
+                            None => groups.push((command.group.as_str(), vec![command])),
+                        }
+                    }
+                    for (group, items) in groups {
+                        if !group.is_empty() {
+                            ui.text(format!("{group}:")).text_sm().muted();
+                        }
+                        for command in items {
+                            if ui
+                                .button(command.name.as_str())
+                                .small()
+                                .tooltip(command.payload.as_str())
+                                .clicked()
+                            {
+                                session.send_text = command.payload.clone();
+                                if session.send_current() {
+                                    let text = session.send_text.clone();
+                                    history.record(&text);
+                                    session.history_index = 0;
+                                }
                             }
                         }
                     }

@@ -121,13 +121,57 @@ impl Default for SessionState {
     }
 }
 
+/// 快捷命令：可按分组展示，旧版为 (名称, 内容)。
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct QuickCommand {
+    pub group: String,
+    pub name: String,
+    pub payload: String,
+}
+
+impl<'de> Deserialize<'de> for QuickCommand {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        // 兼容旧版 ["name","payload"] 与新版对象
+        #[derive(Deserialize)]
+        struct Fields {
+            #[serde(default)]
+            group: String,
+            #[serde(default)]
+            name: String,
+            #[serde(default)]
+            payload: String,
+        }
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Repr {
+            Old((String, String)),
+            New(Fields),
+        }
+        Ok(match Repr::deserialize(deserializer)? {
+            Repr::Old((name, payload)) => QuickCommand {
+                group: String::new(),
+                name,
+                payload,
+            },
+            Repr::New(fields) => QuickCommand {
+                group: fields.group,
+                name: fields.name,
+                payload: fields.payload,
+            },
+        })
+    }
+}
+
 /// 协议/会话配置模板。
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ConfigTemplate {
     pub name: String,
     pub state: SessionState,
     #[serde(default)]
-    pub commands: Vec<(String, String)>,
+    pub commands: Vec<QuickCommand>,
 }
 
 fn config_templates_path() -> PathBuf {
@@ -412,7 +456,7 @@ pub struct Config {
 pub struct ConfigBundle {
     pub config: Config,
     pub state: AppState,
-    pub commands: Vec<(String, String)>,
+    pub commands: Vec<QuickCommand>,
 }
 
 impl Default for Config {
@@ -489,47 +533,71 @@ impl Config {
 }
 
 /// 快捷命令默认列表（首次使用且无 commands.txt 时）。
-pub fn default_commands() -> Vec<(String, String)> {
+pub fn default_commands() -> Vec<QuickCommand> {
+    let command = |name: &str, payload: &str| QuickCommand {
+        group: String::new(),
+        name: name.to_string(),
+        payload: payload.to_string(),
+    };
     vec![
-        ("AT".to_string(), "AT".to_string()),
-        ("设备类型".to_string(), "AT+GETDEVTYPE:".to_string()),
-        ("序列号".to_string(), "AT+GETSN:".to_string()),
-        ("版本".to_string(), "AT+GMR".to_string()),
+        command("AT", "AT"),
+        command("设备类型", "AT+GETDEVTYPE:"),
+        command("序列号", "AT+GETSN:"),
+        command("版本", "AT+GMR"),
     ]
 }
 
-pub fn load_commands() -> Vec<(String, String)> {
+/// 解析 commands.txt：每行 `分组\t名称\t内容`，兼容旧版两列 `名称\t内容`。
+fn parse_commands_text(text: &str) -> Vec<QuickCommand> {
+    text.lines()
+        .filter_map(|line| {
+            let parts: Vec<&str> = line.split('\t').collect();
+            let (group, name, payload) = match parts.as_slice() {
+                [group, name, payload] => (*group, *name, *payload),
+                [name, payload] => ("", *name, *payload),
+                _ => return None,
+            };
+            let command = QuickCommand {
+                group: unescape_entry(group),
+                name: unescape_entry(name),
+                payload: unescape_entry(payload),
+            };
+            if command.group.is_empty() && command.name.is_empty() && command.payload.is_empty() {
+                None
+            } else {
+                Some(command)
+            }
+        })
+        .collect()
+}
+
+/// 生成 commands.txt 内容：每行 `分组\t名称\t内容`，空分组保留为空字段。
+fn format_commands_text(commands: &[QuickCommand]) -> String {
+    let mut out = String::new();
+    for command in commands {
+        out.push_str(&escape_entry(command.group.trim()));
+        out.push('\t');
+        out.push_str(&escape_entry(command.name.trim()));
+        out.push('\t');
+        out.push_str(&escape_entry(&command.payload));
+        out.push('\n');
+    }
+    out
+}
+
+pub fn load_commands() -> Vec<QuickCommand> {
     match fs::read_to_string(commands_path()) {
-        Ok(text) => text
-            .lines()
-            .filter_map(|line| {
-                let (name, payload) = line.split_once('\t')?;
-                let name = unescape_entry(name);
-                let payload = unescape_entry(payload);
-                if name.is_empty() && payload.is_empty() {
-                    None
-                } else {
-                    Some((name, payload))
-                }
-            })
-            .collect(),
+        Ok(text) => parse_commands_text(&text),
         Err(_) => default_commands(),
     }
 }
 
-pub fn save_commands(commands: &[(String, String)]) -> Result<(), String> {
+pub fn save_commands(commands: &[QuickCommand]) -> Result<(), String> {
     let path = commands_path();
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    let mut out = String::new();
-    for (name, payload) in commands {
-        out.push_str(&escape_entry(name.trim()));
-        out.push('\t');
-        out.push_str(&escape_entry(payload));
-        out.push('\n');
-    }
-    fs::write(path, out.as_bytes()).map_err(|e| e.to_string())
+    fs::write(path, format_commands_text(commands).as_bytes()).map_err(|e| e.to_string())
 }
 
 fn escape_entry(text: &str) -> String {
@@ -581,6 +649,82 @@ mod tests {
     }
 
     #[test]
+    fn quick_command_serde_supports_old_and_new_formats() {
+        let old: QuickCommand = serde_json::from_str(r#"["AT","AT\r"]"#).unwrap();
+        assert_eq!(
+            old,
+            QuickCommand {
+                group: String::new(),
+                name: "AT".to_string(),
+                payload: "AT\r".to_string(),
+            }
+        );
+        let new: QuickCommand =
+            serde_json::from_str(r#"{"group":"调试","name":"版本","payload":"AT+GMR"}"#).unwrap();
+        assert_eq!(
+            new,
+            QuickCommand {
+                group: "调试".to_string(),
+                name: "版本".to_string(),
+                payload: "AT+GMR".to_string(),
+            }
+        );
+        // 新版缺省 group 时默认为空
+        let no_group: QuickCommand =
+            serde_json::from_str(r#"{"name":"AT","payload":"AT"}"#).unwrap();
+        assert_eq!(no_group.group, "");
+        // 序列化为新版对象格式
+        let text = serde_json::to_string(&new).unwrap();
+        assert!(text.contains(r#""group":"调试""#));
+        let back: QuickCommand = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, new);
+    }
+
+    #[test]
+    fn commands_text_roundtrips_with_groups_and_legacy_lines() {
+        let commands = vec![
+            QuickCommand {
+                group: "调试".to_string(),
+                name: "版本".to_string(),
+                payload: "AT+GMR".to_string(),
+            },
+            QuickCommand {
+                group: String::new(),
+                name: "AT".to_string(),
+                payload: "AT\r\n".to_string(),
+            },
+            QuickCommand {
+                group: "含\t制表".to_string(),
+                name: "反斜杠\\名".to_string(),
+                payload: "a\\b\tc".to_string(),
+            },
+        ];
+        let text = format_commands_text(&commands);
+        assert!(text.starts_with("调试\t版本\tAT+GMR\n"));
+        // 空分组保留为空的第一列
+        assert!(text.contains("\n\tAT\tAT\\r\\n\n"));
+        assert_eq!(parse_commands_text(&text), commands);
+
+        // 旧版两列格式兼容
+        let legacy = parse_commands_text("AT\tAT\n版本\tAT+GMR\n");
+        assert_eq!(
+            legacy,
+            vec![
+                QuickCommand {
+                    group: String::new(),
+                    name: "AT".to_string(),
+                    payload: "AT".to_string(),
+                },
+                QuickCommand {
+                    group: String::new(),
+                    name: "版本".to_string(),
+                    payload: "AT+GMR".to_string(),
+                },
+            ]
+        );
+    }
+
+    #[test]
     fn config_defaults_from_empty_json() {
         let config: Config = serde_json::from_str("{}").unwrap();
         assert_eq!(config.upload_url, "");
@@ -608,7 +752,11 @@ mod tests {
         assert!(templates.iter().all(|t| t.commands == default_commands));
 
         let mut templates = templates;
-        templates[0].commands = vec![("AT".to_string(), "AT\r".to_string())];
+        templates[0].commands = vec![QuickCommand {
+            group: "基础".to_string(),
+            name: "AT".to_string(),
+            payload: "AT\r".to_string(),
+        }];
         let text = serde_json::to_string_pretty(&templates).unwrap();
         let back: Vec<ConfigTemplate> = serde_json::from_str(&text).unwrap();
         assert_eq!(back.len(), 3);
@@ -718,8 +866,16 @@ mod tests {
         saved.title = "测试会话".to_string();
         saved.batch_text = "AT\r\n".to_string();
         let commands = vec![
-            ("AT".to_string(), "AT".to_string()),
-            ("版本".to_string(), "AT+GMR".to_string()),
+            QuickCommand {
+                group: String::new(),
+                name: "AT".to_string(),
+                payload: "AT".to_string(),
+            },
+            QuickCommand {
+                group: "查询".to_string(),
+                name: "版本".to_string(),
+                payload: "AT+GMR".to_string(),
+            },
         ];
         let bundle = ConfigBundle {
             config: Config {
