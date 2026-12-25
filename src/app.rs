@@ -63,7 +63,9 @@ pub struct App {
     pending_export_log_csv: Option<usize>,
     pending_send_file: Option<usize>,
     pending_export_csv: Option<usize>,
+    pending_export_curve_svg: Option<usize>,
     pending_export_spectrum: Option<usize>,
+    pending_export_spectrum_svg: Option<usize>,
     pending_export_image: Option<usize>,
     pending_import: Option<usize>,
     pub(crate) pending_export_config: bool,
@@ -384,7 +386,9 @@ impl Default for App {
             pending_export_log_csv: None,
             pending_send_file: None,
             pending_export_csv: None,
+            pending_export_curve_svg: None,
             pending_export_spectrum: None,
+            pending_export_spectrum_svg: None,
             pending_export_image: None,
             pending_import: None,
             pending_export_config: false,
@@ -797,7 +801,9 @@ impl App {
         let send_collapsed = &mut self.send_collapsed;
         let pending_send_file = &mut self.pending_send_file;
         let pending_export_csv = &mut self.pending_export_csv;
+        let pending_export_curve_svg = &mut self.pending_export_curve_svg;
         let pending_export_spectrum = &mut self.pending_export_spectrum;
+        let pending_export_spectrum_svg = &mut self.pending_export_spectrum_svg;
         let pending_export_image = &mut self.pending_export_image;
         let pending_import = &mut self.pending_import;
         let rename_target = &mut self.rename_target;
@@ -872,9 +878,11 @@ impl App {
         }
         match session.viz {
             VizMode::Off => log_ui(ui, session, pending_import),
-            VizMode::Curve => curve_ui(ui, session, pending_export_csv),
+            VizMode::Curve => curve_ui(ui, session, pending_export_csv, pending_export_curve_svg),
             VizMode::Values => values_ui(ui, session),
-            VizMode::Spectrum => spectrum_ui(ui, session, pending_export_spectrum),
+            VizMode::Spectrum => {
+                spectrum_ui(ui, session, pending_export_spectrum, pending_export_spectrum_svg)
+            }
             VizMode::Image => image_ui(ui, session, pending_export_image),
         }
         receive_toolbar_ui(
@@ -1205,6 +1213,74 @@ impl cpui::App for App {
                         }
                         Err(e) => {
                             let message = format!("{}: {e}", tr("导出频谱 CSV 失败", "Failed to export spectrum CSV"));
+                            session.last_error = Some(message.clone());
+                            session.toast = Some(message.clone());
+                            session.push_note(message, EntryKind::Error);
+                        }
+                    }
+                }
+            }
+        }
+
+        // 曲线 SVG 导出对话框返回
+        let curve_svg_path = ui
+            .file_dialog_result("export_curve_svg")
+            .and_then(|paths| paths.first().cloned());
+        if let Some(path) = curve_svg_path {
+            if let Some(id) = self.pending_export_curve_svg.take() {
+                if let Some(session) = self.sessions.iter_mut().find(|s| s.id == id) {
+                    let text = session.export_curve_svg();
+                    match std::fs::write(&path, text.as_bytes()) {
+                        Ok(()) => {
+                            session.push_note(
+                                format!(
+                                    "{} {}",
+                                    tr("曲线 SVG 已导出:", "Curve SVG exported:"),
+                                    path.display()
+                                ),
+                                EntryKind::Note,
+                            );
+                            session.toast =
+                                Some(tr("曲线 SVG 已导出", "Curve SVG exported").to_string());
+                        }
+                        Err(e) => {
+                            let message =
+                                format!("{}: {e}", tr("导出曲线 SVG 失败", "Failed to export curve SVG"));
+                            session.last_error = Some(message.clone());
+                            session.toast = Some(message.clone());
+                            session.push_note(message, EntryKind::Error);
+                        }
+                    }
+                }
+            }
+        }
+
+        // 频谱 SVG 导出对话框返回
+        let spectrum_svg_path = ui
+            .file_dialog_result("export_spectrum_svg")
+            .and_then(|paths| paths.first().cloned());
+        if let Some(path) = spectrum_svg_path {
+            if let Some(id) = self.pending_export_spectrum_svg.take() {
+                if let Some(session) = self.sessions.iter_mut().find(|s| s.id == id) {
+                    let text = session.export_spectrum_svg();
+                    match std::fs::write(&path, text.as_bytes()) {
+                        Ok(()) => {
+                            session.push_note(
+                                format!(
+                                    "{} {}",
+                                    tr("频谱 SVG 已导出:", "Spectrum SVG exported:"),
+                                    path.display()
+                                ),
+                                EntryKind::Note,
+                            );
+                            session.toast =
+                                Some(tr("频谱 SVG 已导出", "Spectrum SVG exported").to_string());
+                        }
+                        Err(e) => {
+                            let message = format!(
+                                "{}: {e}",
+                                tr("导出频谱 SVG 失败", "Failed to export spectrum SVG")
+                            );
                             session.last_error = Some(message.clone());
                             session.toast = Some(message.clone());
                             session.push_note(message, EntryKind::Error);

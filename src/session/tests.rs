@@ -1095,3 +1095,24 @@
         assert!(html.contains("</html>"));
         assert_eq!(html_escape("'"), "&#39;");
     }
+    #[test]
+    fn exports_curve_and_spectrum_svg() {
+        let mut session = Session::new(1, "曲线 <1>".to_string());
+        for i in 0..8 {
+            session.wave.push((i as f32).sin());
+        }
+        let svg = session.export_curve_svg();
+        assert!(svg.contains("<svg"));
+        assert!(svg.contains("曲线 &lt;1&gt;"));
+        assert!(svg.contains("<polyline"));
+        assert!(svg.contains("points=\""));
+        let spec = session.export_spectrum_svg();
+        assert!(spec.contains("<svg"));
+        assert!(spec.contains("Spectrum"));
+        assert!(spec.contains("<polyline"));
+        assert!(spec.contains("Peak"));
+        let empty = Session::new(2, "空".to_string());
+        assert!(empty.export_curve_svg().contains("No data"));
+        assert!(empty.export_spectrum_svg().contains("No data"));
+    }
+

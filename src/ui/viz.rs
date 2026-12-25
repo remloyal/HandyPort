@@ -41,7 +41,12 @@ pub(crate) fn curve_series(session: &Session) -> Vec<(String, Vec<f32>)> {
     )]
 }
 
-pub(crate) fn curve_ui(ui: &mut Ui<'_>, session: &mut Session, pending_export_csv: &mut Option<usize>) {
+pub(crate) fn curve_ui(
+    ui: &mut Ui<'_>,
+    session: &mut Session,
+    pending_export_csv: &mut Option<usize>,
+    pending_export_curve_svg: &mut Option<usize>,
+) {
     let theme = ui.theme();
     ui.row()
         .w_fill()
@@ -123,6 +128,23 @@ pub(crate) fn curve_ui(ui: &mut Ui<'_>, session: &mut Session, pending_export_cs
                     FileDialog::save_file()
                         .filter(tr("CSV 文件", "CSV files"), &["csv"])
                         .file_name("curve.csv"),
+                );
+            }
+            if ui
+                .button(tr("导出 SVG", "Export SVG"))
+                .small()
+                .tooltip(tr(
+                    "把当前曲线导出为 SVG 矢量图",
+                    "Export current curve as an SVG vector image",
+                ))
+                .clicked()
+            {
+                *pending_export_curve_svg = Some(session.id);
+                ui.show_file_dialog(
+                    "export_curve_svg",
+                    FileDialog::save_file()
+                        .filter(tr("SVG 图像", "SVG image"), &["svg"])
+                        .file_name("curve.svg"),
                 );
             }
             if ui.button(tr("重置视图", "Reset View")).small().clicked() {
@@ -467,6 +489,7 @@ pub(crate) fn spectrum_ui(
     ui: &mut Ui<'_>,
     session: &mut Session,
     pending_export_spectrum: &mut Option<usize>,
+    pending_export_spectrum_svg: &mut Option<usize>,
 ) {
     let samples: Vec<f32> = session.wave.samples().iter().copied().collect();
     let (bins, n) = magnitude_spectrum_window(&samples, 512, session.spectrum_window);
@@ -525,6 +548,23 @@ pub(crate) fn spectrum_ui(
                     FileDialog::save_file()
                         .filter(tr("CSV 文件", "CSV files"), &["csv"])
                         .file_name("spectrum.csv"),
+                );
+            }
+            if ui
+                .button(tr("导出 SVG", "Export SVG"))
+                .small()
+                .tooltip(tr(
+                    "把当前频谱导出为 SVG 矢量图",
+                    "Export current spectrum as an SVG vector image",
+                ))
+                .clicked()
+            {
+                *pending_export_spectrum_svg = Some(session.id);
+                ui.show_file_dialog(
+                    "export_spectrum_svg",
+                    FileDialog::save_file()
+                        .filter(tr("SVG 图像", "SVG image"), &["svg"])
+                        .file_name("spectrum.svg"),
                 );
             }
             if bins.len() < 2 {

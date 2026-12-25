@@ -190,6 +190,210 @@ impl Session {
         out
     }
 
+    /// 导出当前曲线为 SVG 矢量图。
+    pub fn export_curve_svg(&self) -> String {
+        let width = 900.0f32;
+        let height = 420.0f32;
+        let left = 64.0f32;
+        let right = 20.0f32;
+        let top = 28.0f32;
+        let bottom = 36.0f32;
+        let plot_w = (width - left - right).max(1.0);
+        let plot_h = (height - top - bottom).max(1.0);
+        let mut series: Vec<(String, Vec<f32>)> = Vec::new();
+        if self.protocol == Protocol::Custom && !self.channels.is_empty() {
+            for channel in &self.channels {
+                series.push((
+                    channel.name.clone(),
+                    channel.samples.iter().copied().collect(),
+                ));
+            }
+        } else if self.wave.len() > 0 {
+            series.push((
+                "value".to_string(),
+                self.wave.samples().iter().copied().collect(),
+            ));
+        }
+        let mut out = String::new();
+        out.push_str(&format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}">"##
+        ));
+        out.push_str(r##"<rect width="100%" height="100%" fill="#18181b"/>"##);
+        out.push_str(&format!(
+            r##"<text x="{left}" y="18" fill="#e4e4e7" font-family="sans-serif" font-size="13">{}</text>"##,
+            html_escape(&self.title)
+        ));
+        for i in 0..=4 {
+            let y = top + plot_h * i as f32 / 4.0;
+            out.push_str(&format!(
+                r##"<line x1="{left}" y1="{y:.1}" x2="{:.1}" y2="{y:.1}" stroke="#2e2e33" stroke-width="1"/>"##,
+                width - right
+            ));
+        }
+        let max_len = series.iter().map(|(_, values)| values.len()).max().unwrap_or(0);
+        let mut min = f32::INFINITY;
+        let mut max = f32::NEG_INFINITY;
+        for (_, values) in &series {
+            for &value in values {
+                if value.is_finite() {
+                    min = min.min(value);
+                    max = max.max(value);
+                }
+            }
+        }
+        if max_len < 2 || !min.is_finite() || !max.is_finite() {
+            out.push_str(&format!(
+                r##"<text x="{left}" y="{:.1}" fill="#a1a1aa" font-family="sans-serif" font-size="12">No data</text>"##,
+                height / 2.0
+            ));
+        } else {
+            if (max - min).abs() < f32::EPSILON {
+                min -= 1.0;
+                max += 1.0;
+            }
+            let pad = (max - min) * 0.1;
+            let (lo, hi) = (min - pad, max + pad);
+            let colors = [
+                "#3b82f6", "#22c55e", "#f59e0b", "#ef4444", "#a855f7", "#0891b2",
+            ];
+            for (index, (name, values)) in series.iter().enumerate() {
+                let color = colors[index % colors.len()];
+                let mut points = String::new();
+                for (sample, &value) in values.iter().enumerate() {
+                    if !value.is_finite() {
+                        continue;
+                    }
+                    let x = left + (sample as f32 / (max_len - 1) as f32) * plot_w;
+                    let y = top + (1.0 - (value - lo) / (hi - lo)) * plot_h;
+                    if !points.is_empty() {
+                        points.push(' ');
+                    }
+                    points.push_str(&format!("{x:.1},{y:.1}"));
+                }
+                out.push_str(&format!(
+                    r##"<polyline fill="none" stroke="{color}" stroke-width="1.5" points="{points}"/>"##
+                ));
+                if index < 6 {
+                    let ly = 18.0 + index as f32 * 14.0;
+                    out.push_str(&format!(
+                        r##"<text x="{:.1}" y="{ly:.1}" fill="{color}" font-family="sans-serif" font-size="11">{}</text>"##,
+                        width - right - 120.0,
+                        html_escape(name)
+                    ));
+                }
+            }
+            out.push_str(&format!(
+                r##"<text x="8" y="{:.1}" fill="#a1a1aa" font-family="monospace" font-size="11">{hi:.3}</text>"##,
+                top + 10.0
+            ));
+            out.push_str(&format!(
+                r##"<text x="8" y="{:.1}" fill="#a1a1aa" font-family="monospace" font-size="11">{lo:.3}</text>"##,
+                height - bottom
+            ));
+            out.push_str(&format!(
+                r##"<text x="{left}" y="{:.1}" fill="#a1a1aa" font-family="monospace" font-size="11">#0</text>"##,
+                height - 12.0
+            ));
+            out.push_str(&format!(
+                r##"<text x="{:.1}" y="{:.1}" fill="#a1a1aa" font-family="monospace" font-size="11">#{}</text>"##,
+                width - right - 40.0,
+                height - 12.0,
+                max_len - 1
+            ));
+        }
+        out.push_str("</svg>\n");
+        out
+    }
+
+    /// 导出当前频谱为 SVG 矢量图。
+    pub fn export_spectrum_svg(&self) -> String {
+        let width = 900.0f32;
+        let height = 360.0f32;
+        let left = 64.0f32;
+        let right = 20.0f32;
+        let top = 28.0f32;
+        let bottom = 36.0f32;
+        let plot_w = (width - left - right).max(1.0);
+        let plot_h = (height - top - bottom).max(1.0);
+        let samples: Vec<f32> = self.wave.samples().iter().copied().collect();
+        let (bins, n) =
+            crate::spectrum::magnitude_spectrum_window(&samples, 512, self.spectrum_window);
+        let max_mag = bins.iter().skip(1).copied().fold(0.0f32, f32::max);
+        let mut out = String::new();
+        out.push_str(&format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}">"##
+        ));
+        out.push_str(r##"<rect width="100%" height="100%" fill="#18181b"/>"##);
+        out.push_str(&format!(
+            r##"<text x="{left}" y="18" fill="#e4e4e7" font-family="sans-serif" font-size="13">{} - Spectrum</text>"##,
+            html_escape(&self.title)
+        ));
+        for i in 0..=4 {
+            let y = top + plot_h * i as f32 / 4.0;
+            out.push_str(&format!(
+                r##"<line x1="{left}" y1="{y:.1}" x2="{:.1}" y2="{y:.1}" stroke="#2e2e33" stroke-width="1"/>"##,
+                width - right
+            ));
+        }
+        if bins.len() < 2 || max_mag <= 0.0 {
+            out.push_str(&format!(
+                r##"<text x="{left}" y="{:.1}" fill="#a1a1aa" font-family="sans-serif" font-size="12">No data</text>"##,
+                height / 2.0
+            ));
+        } else {
+            let count = bins.len() - 1;
+            let step_x = plot_w / count.max(1) as f32;
+            let mut points = String::new();
+            let mut peak_bin: Option<usize> = None;
+            for index in 1..bins.len() {
+                if peak_bin.is_none_or(|best| bins[index] > bins[best]) {
+                    peak_bin = Some(index);
+                }
+                let x = left + (index - 1) as f32 * step_x + step_x * 0.5;
+                let raw = (bins[index] / max_mag).clamp(0.0, 1.0);
+                let value = if self.spectrum_log {
+                    let db = 20.0 * (raw + 1e-6).log10();
+                    ((db + 60.0) / 60.0).clamp(0.0, 1.0)
+                } else {
+                    raw
+                };
+                let y = top + (1.0 - value) * plot_h;
+                if !points.is_empty() {
+                    points.push(' ');
+                }
+                points.push_str(&format!("{x:.1},{y:.1}"));
+            }
+            out.push_str(&format!(
+                r##"<polyline fill="none" stroke="#3b82f6" stroke-width="1.5" points="{points}"/>"##
+            ));
+            if let Some(bin) = peak_bin.filter(|&bin| bin >= 1 && bin < bins.len()) {
+                let x = left + (bin - 1) as f32 * step_x + step_x * 0.5;
+                let hz = bin as f32 * self.sample_rate_hz as f32 / n as f32;
+                out.push_str(&format!(
+                    r##"<line x1="{x:.1}" y1="{top:.1}" x2="{x:.1}" y2="{:.1}" stroke="#f59e0b" stroke-width="1" stroke-dasharray="4 3"/>"##,
+                    height - bottom
+                ));
+                out.push_str(&format!(
+                    r##"<text x="{:.1}" y="{:.1}" fill="#f59e0b" font-family="sans-serif" font-size="11">Peak {hz:.1} Hz</text>"##,
+                    (x + 6.0).min(width - right - 120.0).max(left),
+                    top + 12.0
+                ));
+            }
+        }
+        out.push_str(&format!(
+            r##"<text x="{left}" y="{:.1}" fill="#a1a1aa" font-family="monospace" font-size="11">0 Hz</text>"##,
+            height - 12.0
+        ));
+        out.push_str(&format!(
+            r##"<text x="{:.1}" y="{:.1}" fill="#a1a1aa" font-family="monospace" font-size="11">{:.1} Hz</text>"##,
+            width - right - 80.0,
+            height - 12.0,
+            self.sample_rate_hz as f32 / 2.0
+        ));
+        out.push_str("</svg>\n");
+        out
+    }
+
     pub fn clear_image(&mut self) {
         self.image_buf.clear();
         self.image_frame.clear();
