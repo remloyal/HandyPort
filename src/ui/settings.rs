@@ -1,5 +1,5 @@
 use chrono::Local;
-use cpui::Ui;
+use cpui::{FileDialog, Ui};
 
 use crate::app::{
     ACCENT_PRESETS, App, apply_windows_titlebar, appearance_from_choice, target_dark,
@@ -193,6 +193,39 @@ fn data_tab(ui: &mut Ui<'_>, app: &mut App) {
             let _ = &dir;
         }
     }
+    ui.separator();
+    ui.text("配置备份").text_sm().muted();
+    ui.text("导出/导入包含外观、主题、上传接口、全部会话配置与快捷命令的 JSON 文件")
+        .text_sm()
+        .muted();
+    ui.row().w_fill().gap(8.0).children(|ui| {
+        if ui
+            .button("导出配置")
+            .small()
+            .tooltip("把全部配置导出为 JSON 文件")
+            .clicked()
+        {
+            app.pending_export_config = true;
+            ui.show_file_dialog(
+                "export_config",
+                FileDialog::save_file()
+                    .filter("JSON 文件", &["json"])
+                    .file_name("serial_assistant_config.json"),
+            );
+        }
+        if ui
+            .button("导入配置")
+            .small()
+            .tooltip("从 JSON 文件导入配置并覆盖当前配置")
+            .clicked()
+        {
+            app.pending_import_config = true;
+            ui.show_file_dialog(
+                "import_config",
+                FileDialog::open_file().filter("JSON 文件", &["json"]),
+            );
+        }
+    });
 }
 
 fn shortcuts_tab(ui: &mut Ui<'_>) {

@@ -10,7 +10,8 @@ use crate::session::{
 };
 use crate::share::LogShare;
 use crate::storage::{
-    AppState, Config, SendHistory, load_commands, load_state, save_commands, save_state,
+    AppState, Config, ConfigBundle, SendHistory, load_commands, load_state, save_commands,
+    save_state,
 };
 use crate::transport::{HidEntry, PortEntry, WakeSlot, list_ports};
 use crate::ui::connection::{connection_ui, refresh_hid};
@@ -64,6 +65,8 @@ pub struct App {
     pending_export_spectrum: Option<usize>,
     pending_export_image: Option<usize>,
     pending_import: Option<usize>,
+    pub(crate) pending_export_config: bool,
+    pub(crate) pending_import_config: bool,
     rename_target: Option<usize>,
     rename_text: String,
     duplicate_requested: Option<usize>,
@@ -338,6 +341,8 @@ impl Default for App {
             pending_export_spectrum: None,
             pending_export_image: None,
             pending_import: None,
+            pending_export_config: false,
+            pending_import_config: false,
             rename_target: None,
             rename_text: String::new(),
             duplicate_requested: None,
@@ -439,15 +444,18 @@ impl App {
         }
     }
 
-    pub(crate) fn persist_config(&self) {
-        let _ = Config {
+    fn current_config(&self) -> Config {
+        Config {
             upload_url: self.upload_url.trim().to_string(),
             appearance: appearance_name(self.appearance_choice).to_string(),
             timestamp_format: self.effective_time_format(),
             theme_accent: self.theme_accent.clone(),
             always_on_top: self.always_on_top,
         }
-        .save();
+    }
+
+    pub(crate) fn persist_config(&self) {
+        let _ = self.current_config().save();
     }
 
     fn close_session(&mut self, id: usize) {
@@ -1093,6 +1101,101 @@ impl cpui::App for App {
                             session.toast = Some(e.clone());
                             session.push_note(e, EntryKind::Error);
                         }
+                    }
+                }
+            }
+        }
+
+        // 导出配置对话框返回
+        let config_path = ui
+            .file_dialog_result("export_config")
+            .and_then(|paths| paths.first().cloned());
+        if let Some(path) = config_path {
+            if std::mem::take(&mut self.pending_export_config) {
+                let bundle = ConfigBundle {
+                    config: self.current_config(),
+                    state: self.app_state(),
+                    commands: self.commands.clone(),
+                };
+                let result = serde_json::to_string_pretty(&bundle)
+                    .map_err(|e| e.to_string())
+                    .and_then(|text| std::fs::write(&path, text).map_err(|e| e.to_string()));
+                match result {
+                    Ok(()) => {
+                        ui.toast("配置已导出");
+                    }
+                    Err(e) => {
+                        ui.toast(format!("导出配置失败: {e}"));
+                    }
+                }
+            }
+        }
+
+        // 导入配置对话框返回
+        let config_path = ui
+            .file_dialog_result("import_config")
+            .and_then(|paths| paths.first().cloned());
+        if let Some(path) = config_path {
+            if std::mem::take(&mut self.pending_import_config) {
+                let parsed = std::fs::read_to_string(&path)
+                    .map_err(|e| e.to_string())
+                    .and_then(|text| {
+                        serde_json::from_str::<ConfigBundle>(&text).map_err(|e| e.to_string())
+                    });
+                match parsed {
+                    Ok(bundle) => {
+                        // 停止所有旧会话的工作线程
+                        for session in &mut self.sessions {
+                            session.close();
+                        }
+                        let config = bundle.config;
+                        self.upload_url = config.upload_url;
+                        self.appearance_choice = match config.appearance.as_str() {
+                            "light" => 1,
+                            "system" => 2,
+                            _ => 0,
+                        };
+                        self.theme_accent = config.theme_accent;
+                        self.always_on_top = config.always_on_top;
+                        self.time_format = if is_valid_time_format(&config.timestamp_format) {
+                            config.timestamp_format.trim().to_string()
+                        } else {
+                            DEFAULT_TIME_FORMAT.to_string()
+                        };
+                        let saved_sessions = bundle.state.sessions;
+                        let mut new_sessions = Vec::with_capacity(saved_sessions.len().max(1));
+                        if saved_sessions.is_empty() {
+                            let mut session = Session::new(1, "会话 1".to_string());
+                            session.time_format = self.effective_time_format();
+                            new_sessions.push(session);
+                        } else {
+                            for (index, saved) in saved_sessions.iter().enumerate() {
+                                let mut session = Session::new(index + 1, saved.title.clone());
+                                session.time_format = self.effective_time_format();
+                                session.apply_state(saved);
+                                new_sessions.push(session);
+                            }
+                        }
+                        self.next_seq = new_sessions.len() + 1;
+                        let active_index = bundle
+                            .state
+                            .active_index
+                            .min(new_sessions.len().saturating_sub(1));
+                        self.active = new_sessions[active_index].id;
+                        self.sessions = new_sessions;
+                        // 强制下一帧刷新外观/标题栏/置顶
+                        self.appearance_applied = None;
+                        self.accent_applied = None;
+                        self.topmost_applied = None;
+                        self.titlebar_dark = None;
+                        self.persist_config();
+                        self.commands = bundle.commands;
+                        let _ = save_commands(&self.commands);
+                        self.flush_state();
+                        ui.toast("配置已导入");
+                    }
+                    Err(e) => {
+                        ui.toast(format!("导入配置失败: {e}"));
                     }
                 }
             }

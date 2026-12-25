@@ -198,7 +198,8 @@ impl SendHistory {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Config {
     /// HTTP 上传接口地址；为空时一键上传使用局域网链接。
     pub upload_url: String,
@@ -210,6 +211,14 @@ pub struct Config {
     pub theme_accent: String,
     /// 窗口是否始终置顶。
     pub always_on_top: bool,
+}
+
+/// 配置备份文件：外观/上传设置、全部会话配置与快捷命令。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ConfigBundle {
+    pub config: Config,
+    pub state: AppState,
+    pub commands: Vec<(String, String)>,
 }
 
 impl Default for Config {
@@ -361,5 +370,52 @@ mod tests {
         for text in ["AT+GETSN:", "a\\b", "line1\nline2", "tab\there", "中文 命令"] {
             assert_eq!(unescape_entry(&escape_entry(text)), text);
         }
+    }
+
+    #[test]
+    fn config_defaults_from_empty_json() {
+        let config: Config = serde_json::from_str("{}").unwrap();
+        assert_eq!(config.upload_url, "");
+        assert_eq!(config.appearance, "dark");
+        assert_eq!(config.timestamp_format, "%Y-%m-%d %H:%M:%S%.3f");
+        assert_eq!(config.theme_accent, "default");
+        assert!(!config.always_on_top);
+    }
+
+    #[test]
+    fn config_bundle_json_round_trips() {
+        let mut saved = SessionState::default();
+        saved.title = "测试会话".to_string();
+        saved.batch_text = "AT\r\n".to_string();
+        let commands = vec![
+            ("AT".to_string(), "AT".to_string()),
+            ("版本".to_string(), "AT+GMR".to_string()),
+        ];
+        let bundle = ConfigBundle {
+            config: Config {
+                upload_url: "https://example.com/upload".to_string(),
+                appearance: "light".to_string(),
+                timestamp_format: "%H:%M:%S".to_string(),
+                theme_accent: "blue".to_string(),
+                always_on_top: true,
+            },
+            state: AppState {
+                sessions: vec![saved, SessionState::default()],
+                active_index: 1,
+            },
+            commands: commands.clone(),
+        };
+        let text = serde_json::to_string_pretty(&bundle).unwrap();
+        let back: ConfigBundle = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.config.upload_url, "https://example.com/upload");
+        assert_eq!(back.config.appearance, "light");
+        assert_eq!(back.config.timestamp_format, "%H:%M:%S");
+        assert_eq!(back.config.theme_accent, "blue");
+        assert!(back.config.always_on_top);
+        assert_eq!(back.state.sessions.len(), 2);
+        assert_eq!(back.state.sessions[0].title, "测试会话");
+        assert_eq!(back.state.sessions[0].batch_text, "AT\r\n");
+        assert_eq!(back.state.active_index, 1);
+        assert_eq!(back.commands, commands);
     }
 }
