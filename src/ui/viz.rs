@@ -1,7 +1,7 @@
 use cpui::{Color, FileDialog, Font, Rect, Sizing, Theme, Ui};
 
 use crate::session::{
-    ImageFormat, Protocol, Session, image_pixel_rgb,
+    ImageFormat, Protocol, Session, curve_pan_by, curve_zoom_view, image_pixel_rgb,
 };
 use crate::spectrum::{SpectrumWindow, magnitude_spectrum_window};
 
@@ -110,6 +110,18 @@ pub(crate) fn curve_ui(ui: &mut Ui<'_>, session: &mut Session, pending_export_cs
                         .file_name("curve.csv"),
                 );
             }
+            if ui.button("重置视图").small().clicked() {
+                session.curve_zoom = 1.0;
+                session.curve_pan = 0.0;
+                session.curve_drag_x = None;
+                session.curve_hover_x = None;
+            }
+            if session.curve_zoom > 1.01 {
+                ui.text(format!("×{:.1}", session.curve_zoom))
+                    .text_sm()
+                    .mono();
+            }
+            ui.text("滚轮缩放 · 拖动平移 · 双击重置").text_sm().muted();
             if let Some((min, max)) = session.wave.range() {
                 ui.text(format!(
                     "样本 {}  最新 {}  最小 {}  最大 {}",
@@ -165,28 +177,59 @@ pub(crate) fn curve_ui(ui: &mut Ui<'_>, session: &mut Session, pending_export_cs
             });
     }
 
-    ui.canvas(Sizing::FILL, Sizing::FILL).paint(|p| {
+    // 输入和视图状态先复制到局部变量，避免 paint 闭包与 session 可变借用冲突
+    let input_pointer = ui.input().pointer;
+    let input_scroll = ui.input().scroll;
+    let input_pressed = ui.input().pressed;
+    let input_down = ui.input().down;
+    let input_released = ui.input().released;
+    let zoom = session.curve_zoom.clamp(1.0, 50.0);
+    let span = 1.0 / zoom;
+    let pan = session.curve_pan.clamp(0.0, 1.0 - span);
+    let hover_x = session.curve_hover_x;
+
+    let response = ui.canvas(Sizing::FILL, Sizing::FILL).paint(|p| {
         let (w, h) = p.size();
         let theme = *p.theme();
         p.rect(Rect::new(0.0, 0.0, w, h), theme.surface);
         if w <= 2.0 || h <= 2.0 {
             return;
         }
+        let font = Font::ui(11.0);
+        let max_len = series
+            .iter()
+            .map(|(_, values)| values.len())
+            .max()
+            .unwrap_or(0);
+        if max_len < 2 {
+            p.text(font, (10.0, 10.0), "等待数值样本…", theme.muted_foreground);
+            return;
+        }
         for i in 1..4 {
             let y = h * i as f32 / 4.0;
             p.line((0.0, y), (w, y), 1.0, theme.border);
+            let x = w * i as f32 / 4.0;
+            p.line((x, 0.0), (x, h), 1.0, theme.border);
         }
+        let start_f = pan * (max_len - 1) as f32;
+        let end_f = (pan + span) * (max_len - 1) as f32;
+        let denom = (end_f - start_f).max(1e-6);
+        let x_of = |index: f32| (((index - start_f) / denom) * w).clamp(0.0, w);
+        let first = start_f.floor().max(0.0) as usize;
+        let last = end_f.ceil().min((max_len - 1) as f32).max(0.0) as usize;
         let mut min = f32::INFINITY;
         let mut max = f32::NEG_INFINITY;
-        let mut max_len = 0usize;
         for (_, values) in &series {
-            max_len = max_len.max(values.len());
-            for &value in values {
-                min = min.min(value);
-                max = max.max(value);
+            for index in first..=last {
+                if let Some(&value) = values.get(index) {
+                    if value.is_finite() {
+                        min = min.min(value);
+                        max = max.max(value);
+                    }
+                }
             }
         }
-        if max_len < 2 || !min.is_finite() || !max.is_finite() {
+        if !min.is_finite() || !max.is_finite() {
             return;
         }
         if (max - min).abs() < f32::EPSILON {
@@ -197,23 +240,115 @@ pub(crate) fn curve_ui(ui: &mut Ui<'_>, session: &mut Session, pending_export_cs
         let (lo, hi) = (min - padding, max + padding);
         let top = 8.0;
         let plot_h = (h - 16.0).max(1.0);
-        let step_x = w / (max_len - 1) as f32;
         let y_of = |value: f32| top + (1.0 - (value - lo) / (hi - lo)) * plot_h;
         for (series_index, (_, values)) in series.iter().enumerate() {
             let color = colors[series_index];
             let mut previous: Option<(f32, f32)> = None;
-            for (index, &value) in values.iter().enumerate() {
-                let point = (index as f32 * step_x, y_of(value));
+            for index in first..=last {
+                let Some(&value) = values.get(index) else {
+                    previous = None;
+                    continue;
+                };
+                if !value.is_finite() {
+                    previous = None;
+                    continue;
+                }
+                let point = (x_of(index as f32), y_of(value));
                 if let Some(from) = previous {
                     p.line(from, point, 1.5, color);
                 }
                 previous = Some(point);
             }
         }
-        let font = Font::ui(11.0);
-        p.text(font, (8.0, 4.0), format!("{:.3}", hi), theme.muted_foreground);
+        let hi_label = format!("{:.3}", hi);
+        let hi_w = p.measure(font, &hi_label);
+        p.text(
+            font,
+            ((w - hi_w - 8.0).max(8.0), 4.0),
+            hi_label,
+            theme.muted_foreground,
+        );
         p.text(font, (8.0, h - 16.0), format!("{:.3}", lo), theme.muted_foreground);
+        let end_label = format!("#{last}");
+        let end_w = p.measure(font, &end_label);
+        p.text(font, (56.0, h - 16.0), format!("#{first}"), theme.muted_foreground);
+        p.text(
+            font,
+            ((w - end_w - 8.0).max(56.0), h - 16.0),
+            end_label,
+            theme.muted_foreground,
+        );
+        // 悬停十字线 + 当前样本读数
+        if let Some(hx) = hover_x {
+            if hx > 0.0 && hx < w {
+                p.line((hx, 0.0), (hx, h), 1.0, theme.muted_foreground);
+                let sample = (start_f + (hx / w) * denom)
+                    .round()
+                    .clamp(0.0, (max_len - 1) as f32) as usize;
+                let mut line = 0usize;
+                for (series_index, (name, values)) in series.iter().enumerate() {
+                    if line >= 6 {
+                        break;
+                    }
+                    let Some(&value) = values.get(sample) else {
+                        continue;
+                    };
+                    if !value.is_finite() {
+                        continue;
+                    }
+                    let color = colors[series_index];
+                    p.circle((x_of(sample as f32), y_of(value)), 2.5, 1.0, color);
+                    let text = if line == 0 {
+                        format!("样本 #{sample}  {name}={}", fmt_number(value))
+                    } else {
+                        format!("{name}={}", fmt_number(value))
+                    };
+                    p.text(font, (8.0, 4.0 + 14.0 * line as f32), text, color);
+                    line += 1;
+                }
+            }
+        }
     });
+    let rect = response.rect();
+    let inside = input_pointer.is_some_and(|(px, py)| rect.contains(px, py));
+    if inside {
+        let (px, _) = input_pointer.unwrap();
+        let local_x = (px - rect.x).clamp(0.0, rect.w);
+        session.curve_hover_x = Some(local_x);
+        if input_scroll != 0.0 && rect.w > 1.0 {
+            let factor = if input_scroll < 0.0 { 1.15 } else { 1.0 / 1.15 };
+            let (new_zoom, new_pan) = curve_zoom_view(
+                session.curve_zoom,
+                session.curve_pan,
+                (local_x / rect.w).clamp(0.0, 1.0),
+                factor,
+            );
+            session.curve_zoom = new_zoom;
+            session.curve_pan = new_pan;
+        }
+        if input_pressed {
+            session.curve_drag_x = Some(local_x);
+        }
+        if input_down && !input_released {
+            if let Some(prev) = session.curve_drag_x {
+                let delta = (local_x - prev) / rect.w.max(1.0);
+                session.curve_pan = curve_pan_by(session.curve_zoom, session.curve_pan, delta);
+                session.curve_drag_x = Some(local_x);
+            }
+        } else {
+            session.curve_drag_x = None;
+        }
+        if response.double_clicked() {
+            session.curve_zoom = 1.0;
+            session.curve_pan = 0.0;
+            session.curve_drag_x = None;
+        }
+    } else {
+        session.curve_hover_x = None;
+        if !input_down || input_released {
+            session.curve_drag_x = None;
+        }
+    }
 }
 
 pub(crate) fn values_ui(ui: &mut Ui<'_>, session: &mut Session) {

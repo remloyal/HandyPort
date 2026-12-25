@@ -13,6 +13,7 @@ pub use crate::session_types::*;
 use crate::spectrum::SpectrumWindow;
 use crate::storage::SessionState;
 pub(crate) use crate::text_utils::*;
+pub(crate) use viz::{curve_pan_by, curve_zoom_view};
 use crate::transport::{
     ComConfig, HidConfig, HidEntry, HidReportInfo, WakeSlot, WorkerCmd, WorkerEvent, open_com,
     open_hid, read_hid_report_info, spawn_com_worker, spawn_hid_worker,
@@ -132,6 +133,12 @@ pub struct Session {
     pub wave: Waveform,
     /// 自定义解析多字段曲线（每个数值字段一条曲线）。
     pub channels: Vec<WaveChannel>,
+    /// 曲线缩放倍数（1.0 为原始视图）与平移起点（归一化 0..=1）。
+    pub curve_zoom: f32,
+    pub curve_pan: f32,
+    /// 拖动起点与悬停位置（画布局部坐标，仅运行时）。
+    pub curve_drag_x: Option<f32>,
+    pub curve_hover_x: Option<f32>,
     /// 数值提取预设索引；3 表示自定义正则。
     pub wave_preset: u8,
     /// 当前数值提取正则；预设切换时会同步覆盖。
@@ -257,6 +264,10 @@ impl Session {
             viz: VizMode::Off,
             wave: Waveform::default(),
             channels: Vec::new(),
+            curve_zoom: 1.0,
+            curve_pan: 0.0,
+            curve_drag_x: None,
+            curve_hover_x: None,
             wave_preset: 0,
             wave_pattern: WAVE_PATTERNS[0].to_string(),
             wave_regex: Regex::new(WAVE_PATTERNS[0]).ok(),

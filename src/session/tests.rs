@@ -150,6 +150,43 @@
     }
 
     #[test]
+    fn curve_zoom_anchors_cursor_and_clamps() {
+        // 以 50% 处为锚点放大 2 倍：数据位置保持 0.5
+        let (zoom, pan) = curve_zoom_view(1.0, 0.0, 0.5, 2.0);
+        assert!((zoom - 2.0).abs() < 1e-6);
+        assert!((pan - 0.25).abs() < 1e-6);
+        assert!((pan + 0.5 * (1.0 / zoom) - 0.5).abs() < 1e-6);
+
+        // 继续放大：zoom 限制在 50，pan 不越界
+        let (zoom, pan) = curve_zoom_view(zoom, pan, 1.0, 100.0);
+        assert_eq!(zoom, 50.0);
+        assert!(pan >= 0.0 && pan <= 1.0 - 1.0 / 50.0 + 1e-6);
+
+        // 缩回最小 1 倍并归位
+        let (zoom, pan) = curve_zoom_view(50.0, 0.98, 0.0, 0.001);
+        assert_eq!(zoom, 1.0);
+        assert_eq!(pan, 0.0);
+
+        // 光标比例越界按边界处理
+        let (zoom, pan) = curve_zoom_view(1.0, 0.0, 2.0, 2.0);
+        assert_eq!(zoom, 2.0);
+        assert!((pan - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn curve_pan_respects_bounds() {
+        // 2 倍视图 span=0.5
+        assert!((curve_pan_by(2.0, 0.25, 0.5) - 0.0).abs() < 1e-6);
+        assert!((curve_pan_by(2.0, 0.25, -0.5) - 0.5).abs() < 1e-6);
+        assert_eq!(curve_pan_by(2.0, 0.0, 1.0), 0.0);
+        assert_eq!(curve_pan_by(2.0, 0.5, -1.0), 0.5);
+        // 未缩放时无法平移
+        assert_eq!(curve_pan_by(1.0, 0.0, 0.3), 0.0);
+        // 非法缩放值按范围处理
+        assert_eq!(curve_pan_by(1000.0, 0.0, 1.0), 0.0);
+    }
+
+    #[test]
     fn custom_separator_escapes_and_keywords() {
         assert_eq!(decode_separator("\\r\\n", EncodingKind::Utf8), b"\r\n");
         assert_eq!(

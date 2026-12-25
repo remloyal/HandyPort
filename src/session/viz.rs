@@ -50,6 +50,25 @@ fn align_to_header(buf: &mut Vec<u8>, header: &[u8]) -> bool {
     }
 }
 
+/// 以光标位置为锚点缩放视图，返回 (zoom, pan)。
+pub(crate) fn curve_zoom_view(zoom: f32, pan: f32, cursor_frac: f32, factor: f32) -> (f32, f32) {
+    let zoom = zoom.clamp(1.0, 50.0);
+    let span = 1.0 / zoom;
+    let pan = pan.clamp(0.0, 1.0 - span);
+    let cursor_frac = cursor_frac.clamp(0.0, 1.0);
+    let data_pos = pan + cursor_frac * span;
+    let new_zoom = (zoom * factor).clamp(1.0, 50.0);
+    let new_span = 1.0 / new_zoom;
+    let new_pan = (data_pos - cursor_frac * new_span).clamp(0.0, 1.0 - new_span);
+    (new_zoom, new_pan)
+}
+
+/// 按光标横向移动量平移视图，返回新的 pan。
+pub(crate) fn curve_pan_by(zoom: f32, pan: f32, delta_frac: f32) -> f32 {
+    let span = 1.0 / zoom.clamp(1.0, 50.0);
+    (pan - delta_frac * span).clamp(0.0, 1.0 - span)
+}
+
 impl Session {
     pub fn numeric_viz(&self) -> bool {
         matches!(self.viz, VizMode::Curve | VizMode::Values | VizMode::Spectrum)
@@ -59,6 +78,10 @@ impl Session {
         self.wave.clear();
         self.custom_last_fields.clear();
         self.channels.clear();
+        self.curve_zoom = 1.0;
+        self.curve_pan = 0.0;
+        self.curve_drag_x = None;
+        self.curve_hover_x = None;
     }
 
     pub(crate) fn push_channel(&mut self, name: &str, value: f32) {
