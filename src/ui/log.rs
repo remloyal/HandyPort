@@ -3,7 +3,7 @@ use cpui::{FileDialog, Font, Rect, Sizing, Ui};
 use crate::i18n::tr;
 use crate::session::{DisplayMode, EncodingKind, EntryKind, HighlightColor, LogPos, Session};
 use crate::share::LogShare;
-use crate::ui::selection_background;
+use crate::ui::{log_background, log_border, selection_background};
 
 pub(crate) fn receive_toolbar_ui(
     ui: &mut Ui<'_>,
@@ -450,7 +450,8 @@ pub(crate) fn log_ui(ui: &mut Ui<'_>, session: &mut Session, pending_import: &mu
         ui.column()
             .w_fill()
             .h_fill()
-            .bordered()
+            .bg(log_background(&theme))
+            .border(1, log_border(&theme))
             .rounded_md()
             .center()
             .children(|ui| {
@@ -490,7 +491,8 @@ pub(crate) fn log_ui(ui: &mut Ui<'_>, session: &mut Session, pending_import: &mu
     ui.column()
         .w_fill()
         .h_fill()
-        .bordered()
+        .bg(log_background(&theme))
+        .border(1, log_border(&theme))
         .rounded_md()
         .children(|ui| {
             let response = ui.canvas(Sizing::FILL, Sizing::FILL).paint(|p| {
@@ -498,7 +500,7 @@ pub(crate) fn log_ui(ui: &mut Ui<'_>, session: &mut Session, pending_import: &mu
                 let t = *p.theme();
                 let rect = p.response().rect();
                 let local_pointer = input_pointer.map(|(px, py)| (px - rect.x, py - rect.y));
-                p.rect(Rect::new(0.0, 0.0, w, h), t.surface);
+                p.rect(Rect::new(0.0, 0.0, w, h), log_background(&t));
                 if w <= 2.0 || h <= 2.0 {
                     return;
                 }

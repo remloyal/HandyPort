@@ -278,10 +278,12 @@ pub(crate) fn send_ui(
 ) {
     let open = session.is_open();
     let theme = ui.theme();
+    let send_bg = crate::ui::send_background(&theme);
+    let send_border = crate::ui::send_border(&theme);
     ui.column()
         .w_fill()
-        .bg_surface()
-        .bordered()
+        .bg(send_bg)
+        .border(1, send_border)
         .rounded_md()
         .p(6.0)
         .gap(6.0)

@@ -25,3 +25,35 @@ pub(crate) fn selection_background(theme: &Theme) -> Color {
         theme.background.mix(theme.accent, 0.32)
     }
 }
+
+/// 日志区背景：做成下沉的“内容井”，与主背景和发送卡片拉开层次。
+pub(crate) fn log_background(theme: &Theme) -> Color {
+    if theme.is_dark() {
+        theme.background.mix(Color::hex(0x000000), 0.30)
+    } else {
+        theme.background.mix(theme.muted, 0.60)
+    }
+}
+
+/// 日志区边框：带一点强调色，和普通面板区分。
+pub(crate) fn log_border(theme: &Theme) -> Color {
+    theme
+        .border
+        .mix(theme.accent, if theme.is_dark() { 0.22 } else { 0.18 })
+}
+
+/// 发送区背景：略抬升并带强调色的“输入卡片”。
+pub(crate) fn send_background(theme: &Theme) -> Color {
+    if theme.is_dark() {
+        theme.surface.mix(theme.accent, 0.12)
+    } else {
+        theme.background.mix(theme.accent, 0.05)
+    }
+}
+
+/// 发送区边框：比普通面板更明显。
+pub(crate) fn send_border(theme: &Theme) -> Color {
+    theme
+        .border
+        .mix(theme.accent, if theme.is_dark() { 0.40 } else { 0.30 })
+}
