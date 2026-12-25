@@ -1020,6 +1020,36 @@
     }
 
     #[test]
+    fn apply_template_preserves_title_and_applies_settings() {
+        let mut session = Session::new(1, "我的设备".to_string());
+        session.custom_title = true;
+        let mut state = SessionState::default();
+        state.title = "模板标题".to_string();
+        state.custom_title = false;
+        state.protocol = Protocol::Custom;
+        state.custom.frame_sep = "\\r\\n".to_string();
+        state.batch_delay_ms = 123;
+        session.apply_template(&state);
+        assert_eq!(session.title, "我的设备");
+        assert!(session.custom_title);
+        assert_eq!(session.protocol, Protocol::Custom);
+        assert_eq!(session.custom.frame_sep, "\\r\\n");
+        assert_eq!(session.batch_delay_ms, 123);
+        assert_eq!(session.status, Status::Closed);
+        assert_eq!(session.custom_compiled.len(), 1);
+
+        // 未自定义标题的会话同样保留原名称与标记
+        let mut session = Session::new(2, "会话 2".to_string());
+        state.protocol = Protocol::ModbusRtu;
+        state.custom_title = true;
+        state.title = "模板标题".to_string();
+        session.apply_template(&state);
+        assert_eq!(session.title, "会话 2");
+        assert!(!session.custom_title);
+        assert_eq!(session.protocol, Protocol::ModbusRtu);
+    }
+
+    #[test]
     fn custom_title_roundtrip_and_default() {
         let state: SessionState = serde_json::from_str(r#"{"title":"t"}"#).unwrap();
         assert!(!state.custom_title);

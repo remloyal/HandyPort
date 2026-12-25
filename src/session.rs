@@ -475,6 +475,16 @@ impl Session {
         }
     }
 
+    /// 应用配置模板：保留当前标题与自定义标题标记，应用前关闭连接并清理运行时状态。
+    pub fn apply_template(&mut self, state: &SessionState) {
+        let title = self.title.clone();
+        let custom_title = self.custom_title;
+        self.close();
+        self.apply_state(state);
+        self.title = title;
+        self.custom_title = custom_title;
+    }
+
     fn clear_transfers(&mut self) {
         self.batch_queue.clear();
         self.batch_next = None;

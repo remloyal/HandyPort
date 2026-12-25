@@ -121,6 +121,112 @@ impl Default for SessionState {
     }
 }
 
+/// 协议/会话配置模板。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ConfigTemplate {
+    pub name: String,
+    pub state: SessionState,
+}
+
+fn config_templates_path() -> PathBuf {
+    data_dir().join("config_templates.json")
+}
+
+/// 内置协议预设。
+pub fn default_config_templates() -> Vec<ConfigTemplate> {
+    let raw = SessionState::default();
+    let mut modbus = SessionState::default();
+    modbus.protocol = Protocol::ModbusRtu;
+    let mut custom = SessionState::default();
+    custom.protocol = Protocol::Custom;
+    custom.custom.frame_sep = "\\n".to_string();
+    vec![
+        ConfigTemplate {
+            name: "原始数据".to_string(),
+            state: raw,
+        },
+        ConfigTemplate {
+            name: "Modbus RTU".to_string(),
+            state: modbus,
+        },
+        ConfigTemplate {
+            name: "自定义解析（按行）".to_string(),
+            state: custom,
+        },
+    ]
+}
+
+pub fn load_config_templates() -> Vec<ConfigTemplate> {
+    match fs::read_to_string(config_templates_path())
+        .ok()
+        .and_then(|text| serde_json::from_str::<Vec<ConfigTemplate>>(&text).ok())
+    {
+        Some(templates) => templates,
+        None => default_config_templates(),
+    }
+}
+
+pub fn save_config_templates(templates: &[ConfigTemplate]) -> Result<(), String> {
+    let path = config_templates_path();
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let text = serde_json::to_string_pretty(templates).map_err(|e| e.to_string())?;
+    fs::write(path, text.as_bytes()).map_err(|e| e.to_string())
+}
+
+/// 发送文本模板：内容支持变量，count 记录累计使用次数。
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SendTemplate {
+    pub name: String,
+    pub content: String,
+    pub count: u64,
+}
+
+fn send_templates_path() -> PathBuf {
+    data_dir().join("send_templates.json")
+}
+
+pub fn default_send_templates() -> Vec<SendTemplate> {
+    vec![
+        SendTemplate {
+            name: "时间".to_string(),
+            content: "{{datetime}}".to_string(),
+            count: 0,
+        },
+        SendTemplate {
+            name: "心跳计数".to_string(),
+            content: "PING {{count}}".to_string(),
+            count: 0,
+        },
+        SendTemplate {
+            name: "时间戳".to_string(),
+            content: "{{timestamp}}".to_string(),
+            count: 0,
+        },
+    ]
+}
+
+pub fn load_send_templates() -> Vec<SendTemplate> {
+    match fs::read_to_string(send_templates_path())
+        .ok()
+        .and_then(|text| serde_json::from_str::<Vec<SendTemplate>>(&text).ok())
+    {
+        Some(templates) => templates,
+        None => default_send_templates(),
+    }
+}
+
+pub fn save_send_templates(templates: &[SendTemplate]) -> Result<(), String> {
+    let path = send_templates_path();
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let text = serde_json::to_string_pretty(templates).map_err(|e| e.to_string())?;
+    fs::write(path, text.as_bytes()).map_err(|e| e.to_string())
+}
+
 /// 持久化的全部会话配置与当前选中项。
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -417,6 +523,65 @@ mod tests {
         assert_eq!(config.theme_accent_hex, "#3b82f6");
         assert!(!config.always_on_top);
         assert_eq!(config.language, "zh");
+    }
+
+    #[test]
+    fn config_templates_defaults_and_roundtrip() {
+        let templates = default_config_templates();
+        assert_eq!(templates.len(), 3);
+        assert_eq!(templates[0].name, "原始数据");
+        assert_eq!(templates[0].state.protocol, Protocol::Raw);
+        assert_eq!(templates[1].name, "Modbus RTU");
+        assert_eq!(templates[1].state.protocol, Protocol::ModbusRtu);
+        assert_eq!(templates[2].name, "自定义解析（按行）");
+        assert_eq!(templates[2].state.protocol, Protocol::Custom);
+        assert_eq!(templates[2].state.custom.frame_sep, "\\n");
+        assert!(!templates[2].state.custom.rules.is_empty());
+
+        let text = serde_json::to_string_pretty(&templates).unwrap();
+        let back: Vec<ConfigTemplate> = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.len(), 3);
+        assert_eq!(back[2].name, "自定义解析（按行）");
+        assert_eq!(back[2].state.protocol, Protocol::Custom);
+        assert_eq!(back[2].state.custom.frame_sep, "\\n");
+    }
+
+    #[test]
+    fn send_templates_defaults_and_roundtrip() {
+        let templates = default_send_templates();
+        assert_eq!(templates.len(), 3);
+        assert_eq!(templates[0].name, "时间");
+        assert_eq!(templates[0].content, "{{datetime}}");
+        assert_eq!(templates[1].name, "心跳计数");
+        assert_eq!(templates[1].content, "PING {{count}}");
+        assert_eq!(templates[2].name, "时间戳");
+        assert_eq!(templates[2].content, "{{timestamp}}");
+        assert!(templates.iter().all(|t| t.count == 0));
+
+        let saved = vec![
+            SendTemplate {
+                name: "测试".to_string(),
+                content: "AT+TEMP? {{datetime}}".to_string(),
+                count: 5,
+            },
+            SendTemplate {
+                name: "空".to_string(),
+                content: String::new(),
+                count: 0,
+            },
+        ];
+        let text = serde_json::to_string_pretty(&saved).unwrap();
+        let back: Vec<SendTemplate> = serde_json::from_str(&text).unwrap();
+        assert_eq!(back[0].name, "测试");
+        assert_eq!(back[0].content, "AT+TEMP? {{datetime}}");
+        assert_eq!(back[0].count, 5);
+        assert_eq!(back[1].name, "空");
+
+        // 旧 JSON 缺省字段使用默认值
+        let partial: SendTemplate = serde_json::from_str(r#"{"name":"旧模板"}"#).unwrap();
+        assert_eq!(partial.name, "旧模板");
+        assert!(partial.content.is_empty());
+        assert_eq!(partial.count, 0);
     }
 
     #[test]

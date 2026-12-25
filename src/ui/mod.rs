@@ -1,6 +1,7 @@
 use cpui::{Color, Theme};
 
 pub mod auto_reply;
+pub mod config_templates;
 pub mod connection;
 pub mod highlight;
 pub mod history;
@@ -9,8 +10,9 @@ pub mod modbus_slave;
 pub mod modbus_table;
 pub mod rename;
 pub mod script;
-pub mod settings;
 pub mod send;
+pub mod send_templates;
+pub mod settings;
 pub mod viz;
 
 /// 列表选中行背景：在明暗主题下都带明显的强调色。

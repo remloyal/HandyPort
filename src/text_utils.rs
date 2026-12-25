@@ -41,6 +41,20 @@ pub fn format_timestamp(timestamp_ms: i64, format: &str) -> String {
     }
 }
 
+/// 展开发送模板变量：本地日期/时间、时间戳、毫秒与计数；未知占位符保持不变。
+pub(crate) fn expand_send_template(content: &str, count: u64, now_ms: i64) -> String {
+    let mut out = content.to_string();
+    if let Some(dt) = Local.timestamp_millis_opt(now_ms).single() {
+        out = out.replace("{{date}}", &dt.format("%Y-%m-%d").to_string());
+        out = out.replace("{{time}}", &dt.format("%H:%M:%S").to_string());
+        out = out.replace("{{datetime}}", &dt.format("%Y-%m-%d %H:%M:%S").to_string());
+    }
+    out = out.replace("{{timestamp}}", &now_ms.div_euclid(1000).to_string());
+    out = out.replace("{{ms}}", &now_ms.to_string());
+    out = out.replace("{{count}}", &count.to_string());
+    out
+}
+
 /// 波形数值提取预设（0=所有数值，1=电压 V 后缀，2=电压关键字，3=自定义正则）。
 
 pub fn parse_hex(input: &str) -> Result<Vec<u8>, String> {
@@ -472,4 +486,29 @@ pub(crate) fn html_escape(text: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expand_send_template_replaces_known_variables() {
+        let dt = Local
+            .with_ymd_and_hms(2026, 12, 25, 8, 9, 10)
+            .single()
+            .unwrap();
+        let now_ms = dt.timestamp_millis() + 123;
+        let content = "D={{date}} T={{time}} DT={{datetime}} ts={{timestamp}} ms={{ms}} n={{count}}";
+        let expanded = expand_send_template(content, 7, now_ms);
+        assert_eq!(
+            expanded,
+            format!(
+                "D=2026-12-25 T=08:09:10 DT=2026-12-25 08:09:10 ts={} ms={now_ms} n=7",
+                dt.timestamp()
+            )
+        );
+        // 未知占位符原样保留
+        assert_eq!(expand_send_template("{{unknown}} {{date}}", 0, now_ms), "{{unknown}} 2026-12-25");
+    }
 }

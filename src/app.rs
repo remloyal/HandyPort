@@ -11,18 +11,21 @@ use crate::session::{
 use crate::i18n::{self, Language, tr};
 use crate::share::LogShare;
 use crate::storage::{
-    AppState, Config, ConfigBundle, SendHistory, load_commands, load_state, save_commands,
+    AppState, Config, ConfigBundle, ConfigTemplate, SendHistory, SendTemplate,
+    load_commands, load_config_templates, load_send_templates, load_state, save_commands,
     save_state,
 };
 use crate::transport::{HidEntry, PortEntry, WakeSlot, list_ports};
 use crate::ui::connection::{connection_ui, refresh_hid};
 use crate::ui::auto_reply::auto_reply_dialog_ui;
+use crate::ui::config_templates::config_templates_dialog_ui;
 use crate::ui::highlight::highlight_dialog_ui;
 use crate::ui::history::history_dialog_ui;
 use crate::ui::modbus_slave::modbus_slave_dialog_ui;
 use crate::ui::modbus_table::modbus_table_dialog_ui;
 use crate::ui::rename::rename_session_dialog_ui;
 use crate::ui::script::script_dialog_ui;
+use crate::ui::send_templates::send_templates_dialog_ui;
 use crate::ui::settings::settings_ui;
 use crate::ui::log::{log_ui, receive_toolbar_ui};
 use crate::ui::selection_background;
@@ -77,6 +80,11 @@ pub struct App {
     share: Option<LogShare>,
     pub(crate) send_history: SendHistory,
     pub(crate) history_search: String,
+    config_templates: Vec<ConfigTemplate>,
+    config_template_name: String,
+    send_templates: Vec<SendTemplate>,
+    send_template_name: String,
+    send_template_content: String,
     pub(crate) upload_url: String,
     pub(crate) appearance_choice: u8,
     pub(crate) theme_accent: String,
@@ -400,6 +408,11 @@ impl Default for App {
             share: None,
             send_history: SendHistory::load(),
             history_search: String::new(),
+            config_templates: load_config_templates(),
+            config_template_name: String::new(),
+            send_templates: load_send_templates(),
+            send_template_name: String::new(),
+            send_template_content: String::new(),
             upload_url: config.upload_url,
             appearance_choice,
             theme_accent: config.theme_accent,
@@ -642,6 +655,18 @@ impl App {
                     {
                         self.always_on_top = !self.always_on_top;
                         self.persist_config();
+                    }
+                    if ui
+                        .button(tr("模板", "Templates"))
+                        .small()
+                        .w_fill()
+                        .tooltip(tr(
+                            "保存/应用会话配置模板",
+                            "Save/apply session config templates",
+                        ))
+                        .clicked()
+                    {
+                        ui.open_dialog("config_templates");
                     }
                     if ui
                         .button(tr("设置", "Settings"))
@@ -1578,6 +1603,20 @@ impl cpui::App for App {
                 &mut self.send_history,
                 session,
                 &mut self.history_search,
+            );
+            config_templates_dialog_ui(
+                ui,
+                session,
+                &mut self.config_templates,
+                &mut self.config_template_name,
+            );
+            send_templates_dialog_ui(
+                ui,
+                session,
+                &mut self.send_history,
+                &mut self.send_templates,
+                &mut self.send_template_name,
+                &mut self.send_template_content,
             );
         }
 

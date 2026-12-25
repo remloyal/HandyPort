@@ -411,6 +411,17 @@ pub(crate) fn send_ui(
                     {
                         ui.open_dialog("script");
                     }
+                    if ui
+                        .button(tr("模板", "Templates"))
+                        .small()
+                        .tooltip(tr(
+                            "发送文本模板，支持日期/时间/计数等变量",
+                            "Send text templates with date/time/count variables",
+                        ))
+                        .clicked()
+                    {
+                        ui.open_dialog("send_templates");
+                    }
                     let file_status = session
                         .file_sending_name
                         .clone()
