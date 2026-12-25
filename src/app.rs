@@ -3,7 +3,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use cpui::{Appearance, Key, Shortcut, Ui};
+use cpui::{Appearance, IconName, Key, Shortcut, Ui};
 
 use crate::session::{
     DEFAULT_TIME_FORMAT, EntryKind, Kind, Protocol, Session, Status, VizMode, is_valid_time_format,
@@ -101,9 +101,7 @@ pub struct App {
     commands: Vec<(String, String)>,
     send_collapsed: bool,
     fullscreen: bool,
-    pub(crate) titlebar_dark: Option<bool>,
-    appearance_applied: Option<u8>,
-    accent_applied: Option<String>,
+    titlebar_close_hovered: bool,
     topmost_applied: Option<bool>,
     persist_snapshot: String,
     persist_dirty: Option<Instant>,
@@ -265,113 +263,6 @@ fn system_prefers_dark() -> bool {
     false
 }
 
-/// cpui 颜色转 Windows COLORREF（0x00BBGGRR）。
-fn colorref(color: cpui::Color) -> u32 {
-    let r = (color.r.clamp(0.0, 1.0) * 255.0).round() as u32;
-    let g = (color.g.clamp(0.0, 1.0) * 255.0).round() as u32;
-    let b = (color.b.clamp(0.0, 1.0) * 255.0).round() as u32;
-    r | (g << 8) | (b << 16)
-}
-
-/// 立即刷新 Windows 原生标题栏的深色/浅色状态与配色（否则切换后要等窗口重新激活才变化）。
-#[cfg(windows)]
-pub(crate) fn apply_windows_titlebar(ui: &Ui<'_>, dark: bool, accent: &str, accent_hex: &str) {
-    use cpui::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-
-    #[link(name = "dwmapi")]
-    unsafe extern "system" {
-        fn DwmSetWindowAttribute(
-            hwnd: isize,
-            attribute: u32,
-            value: *const core::ffi::c_void,
-            size: u32,
-        ) -> i32;
-    }
-    #[link(name = "user32")]
-    unsafe extern "system" {
-        fn SetWindowPos(
-            hwnd: isize,
-            after: isize,
-            x: i32,
-            y: i32,
-            cx: i32,
-            cy: i32,
-            flags: u32,
-        ) -> i32;
-        fn RedrawWindow(
-            hwnd: isize,
-            rect: *const core::ffi::c_void,
-            region: isize,
-            flags: u32,
-        ) -> i32;
-    }
-
-    let Ok(handle) = ui.window_handle() else {
-        return;
-    };
-    let RawWindowHandle::Win32(win32) = handle.as_raw() else {
-        return;
-    };
-    let hwnd = win32.hwnd.get();
-    let value: i32 = i32::from(dark);
-    const SWP_NOSIZE: u32 = 0x0001;
-    const SWP_NOMOVE: u32 = 0x0002;
-    const SWP_NOZORDER: u32 = 0x0004;
-    const SWP_NOACTIVATE: u32 = 0x0010;
-    const SWP_FRAMECHANGED: u32 = 0x0020;
-    const RDW_INVALIDATE: u32 = 0x0001;
-    const RDW_UPDATENOW: u32 = 0x0100;
-    const RDW_ALLCHILDREN: u32 = 0x0080;
-    const RDW_FRAME: u32 = 0x0400;
-    unsafe {
-        // Windows 10 2004+ 使用属性 20，旧版本使用 19
-        for attribute in [20u32, 19u32] {
-            if DwmSetWindowAttribute(
-                hwnd,
-                attribute,
-                &value as *const i32 as *const core::ffi::c_void,
-                4,
-            ) == 0
-            {
-                break;
-            }
-        }
-        // Windows 11：标题栏背景/文字/边框跟随主题配色（旧系统调用失败会自动忽略）
-        let theme = styled_theme(dark, accent, accent_hex);
-        for (attribute, value) in [
-            (35u32, colorref(theme.background)),
-            (36u32, colorref(theme.foreground)),
-            (34u32, colorref(theme.border)),
-        ] {
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                attribute,
-                &value as *const u32 as *const core::ffi::c_void,
-                4,
-            );
-        }
-        // 强制非客户区立即重绘
-        SetWindowPos(
-            hwnd,
-            0,
-            0,
-            0,
-            0,
-            0,
-            SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-        );
-        RedrawWindow(
-            hwnd,
-            std::ptr::null(),
-            0,
-            RDW_FRAME | RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN,
-        );
-    }
-}
-
-#[cfg(not(windows))]
-pub(crate) fn apply_windows_titlebar(_ui: &Ui<'_>, _dark: bool, _accent: &str, _accent_hex: &str) {}
-
 impl Default for App {
     fn default() -> Self {
         let config = Config::load();
@@ -434,9 +325,7 @@ impl Default for App {
             commands: load_commands(),
             send_collapsed: false,
             fullscreen: false,
-            titlebar_dark: None,
-            appearance_applied: None,
-            accent_applied: None,
+            titlebar_close_hovered: false,
             topmost_applied: None,
             persist_snapshot: String::new(),
             persist_dirty: None,
@@ -1010,35 +899,93 @@ impl App {
         }
     }
 
-
+    /// 自绘标题栏：左侧应用图标与标题，右侧最小化/最大化/关闭按钮。
+    fn titlebar_ui(&mut self, ui: &mut Ui<'_>) {
+        let accent = ui.theme().accent;
+        ui.row()
+            .w_fill()
+            .h(36.0)
+            .px(10.0)
+            .gap(8.0)
+            .items_center()
+            .bg_surface()
+            .drag_window()
+            .children(|ui| {
+                ui.icon(IconName::Usb).text_color(accent);
+                ui.text(tr("串口助手", "Serial Assistant"))
+                    .font_semibold()
+                    .text_size(13.0);
+                ui.spacer();
+                if ui
+                    .button("")
+                    .icon(IconName::Minus)
+                    .icon_only()
+                    .small()
+                    .ghost()
+                    .w(36.0)
+                    .tooltip(tr("最小化", "Minimize"))
+                    .clicked()
+                {
+                    ui.minimize_window();
+                }
+                let maximize_icon = if ui.window_maximized() {
+                    IconName::WindowRestore
+                } else {
+                    IconName::WindowMaximize
+                };
+                if ui
+                    .button("")
+                    .icon(maximize_icon)
+                    .icon_only()
+                    .small()
+                    .ghost()
+                    .w(36.0)
+                    .tooltip(tr("最大化/还原", "Maximize/Restore"))
+                    .clicked()
+                {
+                    ui.set_window_maximized(!ui.window_maximized());
+                }
+                let close = ui
+                    .button("")
+                    .icon(IconName::Close)
+                    .icon_only()
+                    .small()
+                    .w(36.0)
+                    .when(self.titlebar_close_hovered, |button| button.danger())
+                    .when(!self.titlebar_close_hovered, |button| button.ghost())
+                    .tooltip(tr("关闭", "Close"))
+                    .response();
+                // 悬停时关闭按钮显示危险色
+                self.titlebar_close_hovered = close.hovered();
+                if close.clicked() {
+                    ui.close_window();
+                }
+            });
+    }
 }
 
 impl cpui::App for App {
     fn ui(&mut self, ui: &mut Ui<'_>) {
-        // 每帧按配置强制同步外观（含窗口标题栏明暗），避免启动时被系统主题覆盖
+        // 每帧按配置强制同步外观
         ui.set_themes(
             styled_theme(false, &self.theme_accent, &self.theme_accent_hex),
             styled_theme(true, &self.theme_accent, &self.theme_accent_hex),
         );
-        ui.set_appearance(appearance_from_choice(self.appearance_choice));
-        let dark = target_dark(self.appearance_choice);
-        let accent_key = format!("{}|{}", self.theme_accent, self.theme_accent_hex);
-        if self.appearance_applied != Some(self.appearance_choice)
-            || self.titlebar_dark != Some(dark)
-            || self.accent_applied.as_deref() != Some(accent_key.as_str())
-        {
-            self.appearance_applied = Some(self.appearance_choice);
-            self.titlebar_dark = Some(dark);
-            self.accent_applied = Some(accent_key);
-            apply_windows_titlebar(ui, dark, &self.theme_accent, &self.theme_accent_hex);
-        }
-        // 仅在置顶状态变化时通知 cpui，避免每帧 SetWindowPos 干扰标题栏重绘
+        // 跟随系统时按系统个性化设置选择深色/浅色
+        let appearance = if self.appearance_choice == 2 {
+            if target_dark(2) {
+                Appearance::Dark
+            } else {
+                Appearance::Light
+            }
+        } else {
+            appearance_from_choice(self.appearance_choice)
+        };
+        ui.set_appearance(appearance);
+        // 仅在置顶状态变化时通知 cpui
         if self.topmost_applied != Some(self.always_on_top) {
             self.topmost_applied = Some(self.always_on_top);
             ui.set_always_on_top(self.always_on_top);
-            let dark = target_dark(self.appearance_choice);
-            self.titlebar_dark = Some(dark);
-            apply_windows_titlebar(ui, dark, &self.theme_accent, &self.theme_accent_hex);
         }
         if let Ok(mut slot) = self.wake.lock() {
             *slot = Some(ui.waker());
@@ -1492,11 +1439,8 @@ impl cpui::App for App {
                             .min(new_sessions.len().saturating_sub(1));
                         self.active = new_sessions[active_index].id;
                         self.sessions = new_sessions;
-                        // 强制下一帧刷新外观/标题栏/置顶
-                        self.appearance_applied = None;
-                        self.accent_applied = None;
+                        // 强制下一帧同步置顶状态
                         self.topmost_applied = None;
-                        self.titlebar_dark = None;
                         self.persist_config();
                         self.commands = bundle.commands;
                         let _ = save_commands(&self.commands);
@@ -1549,11 +1493,14 @@ impl cpui::App for App {
             }
         }
 
+        if !self.fullscreen {
+            self.titlebar_ui(ui);
+        }
         ui.row()
             .w_fill()
             .h_fill()
             .px(10.0)
-            .pt(14.0)
+            .pt(8.0)
             .pb(10.0)
             .gap(8.0)
             .children(|ui| {
@@ -1706,12 +1653,6 @@ impl cpui::App for App {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn colorref_matches_windows_layout() {
-        assert_eq!(colorref(cpui::Color::hex(0x123456)), 0x563412);
-        assert_eq!(colorref(cpui::Color::hex(0xffffff)), 0xffffff);
-    }
 
     #[test]
     fn hex_color_round_trips() {

@@ -29,7 +29,8 @@ fn main() {
     let options = cpui::Options::new(if en { "Serial Port Assistant" } else { "串口助手" })
         .size(1240, 820)
         .min_size(900, 600)
-        .appearance(appearance);
+        .appearance(appearance)
+        .decorations(false);
     if let Err(err) = cpui::run(options, app::App::default()) {
         eprintln!("启动失败: {err}");
     }

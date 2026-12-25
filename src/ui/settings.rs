@@ -2,8 +2,7 @@ use chrono::Local;
 use cpui::{FileDialog, Ui};
 
 use crate::app::{
-    ACCENT_PRESETS, App, accent_label, apply_windows_titlebar, appearance_from_choice,
-    color_to_hex, parse_hex_color, target_dark,
+    ACCENT_PRESETS, App, accent_label, appearance_from_choice, color_to_hex, parse_hex_color,
 };
 use crate::i18n::{Language, set_language, tr};
 use crate::session::{
@@ -81,10 +80,6 @@ fn appearance_tab(ui: &mut Ui<'_>, app: &mut App) {
         .changed()
     {
         ui.set_appearance(appearance_from_choice(app.appearance_choice));
-        // 立即刷新原生标题栏并持久化，避免需要切到后台再恢复才生效/重启丢失
-        let dark = target_dark(app.appearance_choice);
-        app.titlebar_dark = Some(dark);
-        apply_windows_titlebar(ui, dark, &app.theme_accent, &app.theme_accent_hex);
         app.persist_config();
     }
     ui.row()
@@ -117,9 +112,6 @@ fn appearance_tab(ui: &mut Ui<'_>, app: &mut App) {
                 .collect();
             if ui.select(&mut accent_idx, &accent_opts).w(96).changed() {
                 app.theme_accent = ACCENT_PRESETS[accent_idx as usize].0.to_string();
-                let dark = target_dark(app.appearance_choice);
-                app.titlebar_dark = Some(dark);
-                apply_windows_titlebar(ui, dark, &app.theme_accent, &app.theme_accent_hex);
                 app.persist_config();
             }
         });
@@ -131,9 +123,6 @@ fn appearance_tab(ui: &mut Ui<'_>, app: &mut App) {
             if ui.color_picker(&mut color).changed() {
                 app.theme_accent = "custom".to_string();
                 app.theme_accent_hex = color_to_hex(color);
-                let dark = target_dark(app.appearance_choice);
-                app.titlebar_dark = Some(dark);
-                apply_windows_titlebar(ui, dark, &app.theme_accent, &app.theme_accent_hex);
                 app.persist_config();
             }
         });
