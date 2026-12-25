@@ -1417,3 +1417,14 @@
         assert!(wait_rows(&mut session, "udp-recv"));
         session.close();
     }
+
+#[test]
+fn template_queue_requires_open_session() {
+    let mut session = Session::new(1, "模板".to_string());
+    let err = session
+        .queue_template_items(&[("AT".to_string(), 0, 1)])
+        .unwrap_err();
+    assert!(err.contains("未打开"));
+    assert_eq!(session.template_queue_len(), 0);
+    assert!(session.template_tick().is_none());
+}

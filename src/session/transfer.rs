@@ -125,6 +125,68 @@ impl Session {
         Some((delay, sent_any))
     }
 
+    /// 把模板行加入发送队列：(已展开文本, 发送前等待毫秒, 重复次数)。
+    pub fn queue_template_items(
+        &mut self,
+        items: &[(String, u32, u32)],
+    ) -> Result<usize, String> {
+        if !self.is_open() {
+            return Err("设备未打开".to_string());
+        }
+        let mut jobs: VecDeque<(u32, Vec<u8>)> = VecDeque::new();
+        for (text, delay_ms, repeat) in items {
+            let data = self.build_payload_from(text)?;
+            for _ in 0..(*repeat).max(1) {
+                jobs.push_back((*delay_ms, data.clone()));
+            }
+        }
+        if jobs.is_empty() {
+            return Err("模板没有可发送的内容".to_string());
+        }
+        let count = jobs.len();
+        let first_delay = jobs.front().map(|(delay, _)| *delay).unwrap_or(0);
+        self.template_queue = jobs;
+        self.template_next = Some(Instant::now() + Duration::from_millis(first_delay as u64));
+        self.send_error = None;
+        Ok(count)
+    }
+
+    pub fn cancel_template_queue(&mut self) {
+        self.template_queue.clear();
+        self.template_next = None;
+    }
+
+    pub fn template_queue_len(&self) -> usize {
+        self.template_queue.len()
+    }
+
+    /// 驱动模板发送队列；返回 (距离下次发送的时间, 本帧是否已发送)。
+    pub fn template_tick(&mut self) -> Option<(Duration, bool)> {
+        if self.template_queue.is_empty() {
+            self.template_next = None;
+            return None;
+        }
+        let next = self.template_next?;
+        let now = Instant::now();
+        if now < next {
+            return Some((next - now, false));
+        }
+        let (_, data) = self.template_queue.pop_front()?;
+        if !self.send_bytes(data) {
+            self.template_queue.clear();
+            self.template_next = None;
+            return Some((Duration::ZERO, false));
+        }
+        if let Some((delay_ms, _)) = self.template_queue.front() {
+            let delay = Duration::from_millis(*delay_ms as u64);
+            self.template_next = Some(now + delay);
+            Some((delay, true))
+        } else {
+            self.template_next = None;
+            Some((Duration::ZERO, true))
+        }
+    }
+
     /// 把本地文件按传输分块加入发送队列。
     pub fn queue_file(&mut self, name: &str, data: Vec<u8>) -> Result<usize, String> {
         if !self.is_open() {

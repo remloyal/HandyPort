@@ -553,6 +553,23 @@ pub(crate) fn send_ui(
                         session.batch_index = 0;
                     }
 
+                    let template_queued = session.template_queue_len();
+                    if template_queued > 0 {
+                        ui.text(format!(
+                            "{} {template_queued} {}",
+                            tr("模板队列剩余", "Template queue remaining"),
+                            tr("条", "items")
+                        ))
+                        .text_sm()
+                        .mono();
+                        if ui.button(tr("停止", "Stop")).small().clicked() {
+                            session.cancel_template_queue();
+                            session.toast = Some(
+                                tr("已停止模板发送", "Template send stopped").to_string(),
+                            );
+                        }
+                    }
+
                     if let Some(err) = &session.send_error {
                         ui.text(err).text_sm().text_color(theme.danger);
                     }

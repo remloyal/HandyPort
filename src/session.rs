@@ -117,6 +117,9 @@ pub struct Session {
     pub batch_delay_ms: u32,
     batch_queue: VecDeque<String>,
     batch_next: Option<Instant>,
+    /// 模板多行发送队列：(发送前等待毫秒, 已展开变量的负载)。
+    template_queue: VecDeque<(u32, Vec<u8>)>,
+    template_next: Option<Instant>,
     /// 循环发送时下一条的行号。
     pub batch_index: usize,
     /// 发送文件队列（按传输分块）与状态。
@@ -272,6 +275,8 @@ impl Session {
             batch_delay_ms: 50,
             batch_queue: VecDeque::new(),
             batch_next: None,
+            template_queue: VecDeque::new(),
+            template_next: None,
             batch_index: 0,
             file_queue: VecDeque::new(),
             file_next: None,
@@ -488,6 +493,8 @@ impl Session {
     fn clear_transfers(&mut self) {
         self.batch_queue.clear();
         self.batch_next = None;
+        self.template_queue.clear();
+        self.template_next = None;
         self.file_queue.clear();
         self.file_next = None;
         self.file_sending_name = None;

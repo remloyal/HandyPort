@@ -175,17 +175,63 @@ pub fn save_config_templates(templates: &[ConfigTemplate]) -> Result<(), String>
     fs::write(path, text.as_bytes()).map_err(|e| e.to_string())
 }
 
-/// 发送文本模板：内容支持变量，count 记录累计使用次数。
+/// 发送模板中的一行：可单独启用、延时、重复并附带描述。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SendTemplateItem {
+    pub enabled: bool,
+    pub delay_ms: u32,
+    pub data: String,
+    pub repeat: u32,
+    pub description: String,
+}
+
+impl Default for SendTemplateItem {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            delay_ms: 0,
+            data: String::new(),
+            repeat: 1,
+            description: String::new(),
+        }
+    }
+}
+
+/// 发送文本模板：多行 items 支持变量，content/count 保留兼容并用 count 记录累计使用次数。
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SendTemplate {
     pub name: String,
     pub content: String,
     pub count: u64,
+    pub items: Vec<SendTemplateItem>,
+}
+
+impl SendTemplate {
+    /// 旧版只有 content 字段时，转换为单行 items。
+    pub fn normalize(&mut self) {
+        if self.items.is_empty() && !self.content.trim().is_empty() {
+            self.items.push(SendTemplateItem {
+                enabled: true,
+                delay_ms: 0,
+                data: self.content.clone(),
+                repeat: 1,
+                description: String::new(),
+            });
+        }
+    }
 }
 
 fn send_templates_path() -> PathBuf {
     data_dir().join("send_templates.json")
+}
+
+fn send_template_item(data: &str) -> SendTemplateItem {
+    SendTemplateItem {
+        data: data.to_string(),
+        ..Default::default()
+    }
 }
 
 pub fn default_send_templates() -> Vec<SendTemplate> {
@@ -194,28 +240,35 @@ pub fn default_send_templates() -> Vec<SendTemplate> {
             name: "时间".to_string(),
             content: "{{datetime}}".to_string(),
             count: 0,
+            items: vec![send_template_item("{{datetime}}")],
         },
         SendTemplate {
             name: "心跳计数".to_string(),
             content: "PING {{count}}".to_string(),
             count: 0,
+            items: vec![send_template_item("PING {{count}}")],
         },
         SendTemplate {
             name: "时间戳".to_string(),
             content: "{{timestamp}}".to_string(),
             count: 0,
+            items: vec![send_template_item("{{timestamp}}")],
         },
     ]
 }
 
 pub fn load_send_templates() -> Vec<SendTemplate> {
-    match fs::read_to_string(send_templates_path())
+    let mut templates = match fs::read_to_string(send_templates_path())
         .ok()
         .and_then(|text| serde_json::from_str::<Vec<SendTemplate>>(&text).ok())
     {
         Some(templates) => templates,
         None => default_send_templates(),
+    };
+    for template in &mut templates {
+        template.normalize();
     }
+    templates
 }
 
 pub fn save_send_templates(templates: &[SendTemplate]) -> Result<(), String> {
@@ -552,22 +605,43 @@ mod tests {
         assert_eq!(templates.len(), 3);
         assert_eq!(templates[0].name, "时间");
         assert_eq!(templates[0].content, "{{datetime}}");
+        assert_eq!(templates[0].items[0].data, "{{datetime}}");
         assert_eq!(templates[1].name, "心跳计数");
         assert_eq!(templates[1].content, "PING {{count}}");
+        assert_eq!(templates[1].items[0].data, "PING {{count}}");
         assert_eq!(templates[2].name, "时间戳");
         assert_eq!(templates[2].content, "{{timestamp}}");
+        assert_eq!(templates[2].items[0].data, "{{timestamp}}");
         assert!(templates.iter().all(|t| t.count == 0));
+        assert!(templates.iter().all(|t| t.items.len() == 1));
 
         let saved = vec![
             SendTemplate {
                 name: "测试".to_string(),
                 content: "AT+TEMP? {{datetime}}".to_string(),
                 count: 5,
+                items: vec![
+                    SendTemplateItem {
+                        enabled: true,
+                        delay_ms: 100,
+                        data: "AT+TEMP? {{datetime}}".to_string(),
+                        repeat: 2,
+                        description: "查询温度".to_string(),
+                    },
+                    SendTemplateItem {
+                        enabled: false,
+                        delay_ms: 0,
+                        data: "AT+NEXT".to_string(),
+                        repeat: 1,
+                        description: "备用".to_string(),
+                    },
+                ],
             },
             SendTemplate {
                 name: "空".to_string(),
                 content: String::new(),
                 count: 0,
+                items: Vec::new(),
             },
         ];
         let text = serde_json::to_string_pretty(&saved).unwrap();
@@ -575,6 +649,13 @@ mod tests {
         assert_eq!(back[0].name, "测试");
         assert_eq!(back[0].content, "AT+TEMP? {{datetime}}");
         assert_eq!(back[0].count, 5);
+        assert_eq!(back[0].items.len(), 2);
+        assert!(back[0].items[0].enabled);
+        assert_eq!(back[0].items[0].delay_ms, 100);
+        assert_eq!(back[0].items[0].data, "AT+TEMP? {{datetime}}");
+        assert_eq!(back[0].items[0].repeat, 2);
+        assert_eq!(back[0].items[0].description, "查询温度");
+        assert!(!back[0].items[1].enabled);
         assert_eq!(back[1].name, "空");
 
         // 旧 JSON 缺省字段使用默认值
@@ -582,6 +663,20 @@ mod tests {
         assert_eq!(partial.name, "旧模板");
         assert!(partial.content.is_empty());
         assert_eq!(partial.count, 0);
+        assert!(partial.items.is_empty());
+    }
+
+    #[test]
+    fn old_send_template_normalizes_to_single_item() {
+        let mut old: SendTemplate =
+            serde_json::from_str(r#"{"name":"旧","content":"AT {{count}}","count":2}"#).unwrap();
+        old.normalize();
+        assert_eq!(old.items.len(), 1);
+        assert!(old.items[0].enabled);
+        assert_eq!(old.items[0].delay_ms, 0);
+        assert_eq!(old.items[0].data, "AT {{count}}");
+        assert_eq!(old.items[0].repeat, 1);
+        assert_eq!(old.count, 2);
     }
 
     #[test]

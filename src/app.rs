@@ -11,7 +11,7 @@ use crate::session::{
 use crate::i18n::{self, Language, tr};
 use crate::share::LogShare;
 use crate::storage::{
-    AppState, Config, ConfigBundle, ConfigTemplate, SendHistory, SendTemplate,
+    AppState, Config, ConfigBundle, ConfigTemplate, SendHistory, SendTemplate, SendTemplateItem,
     load_commands, load_config_templates, load_send_templates, load_state, save_commands,
     save_state,
 };
@@ -84,7 +84,8 @@ pub struct App {
     config_template_name: String,
     send_templates: Vec<SendTemplate>,
     send_template_name: String,
-    send_template_content: String,
+    send_template_items: Vec<SendTemplateItem>,
+    send_template_original: Option<String>,
     pub(crate) upload_url: String,
     pub(crate) appearance_choice: u8,
     pub(crate) theme_accent: String,
@@ -412,7 +413,8 @@ impl Default for App {
             config_template_name: String::new(),
             send_templates: load_send_templates(),
             send_template_name: String::new(),
-            send_template_content: String::new(),
+            send_template_items: Vec::new(),
+            send_template_original: None,
             upload_url: config.upload_url,
             appearance_choice,
             theme_accent: config.theme_accent,
@@ -1616,7 +1618,8 @@ impl cpui::App for App {
                 &mut self.send_history,
                 &mut self.send_templates,
                 &mut self.send_template_name,
-                &mut self.send_template_content,
+                &mut self.send_template_items,
+                &mut self.send_template_original,
             );
         }
 
@@ -1637,6 +1640,7 @@ impl cpui::App for App {
             for result in [
                 session.loop_send_tick(),
                 session.batch_tick(),
+                session.template_tick(),
                 session.file_tick(),
                 session.modbus_poll_tick(),
                 session.modbus_table_tick(),
