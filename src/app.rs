@@ -16,8 +16,8 @@ use crate::shortcuts::{
 };
 use crate::storage::{
     AppState, Config, ConfigBundle, ConfigTemplate, QuickCommand, SendHistory, SendTemplate,
-    SendTemplateItem, load_commands, load_config_templates, load_send_templates, load_state,
-    save_commands, save_state,
+    load_commands, load_config_templates, load_send_templates, load_state, save_commands,
+    save_state,
 };
 use crate::transport::{HidEntry, PortEntry, WakeSlot, list_ports};
 use crate::ui::connection::{connection_ui, refresh_hid};
@@ -99,10 +99,8 @@ pub struct App {
     config_template_edit_commands: String,
     config_template_dirty: bool,
     send_templates: Vec<SendTemplate>,
-    send_template_name: String,
-    send_template_items: Vec<SendTemplateItem>,
-    send_template_original: Option<String>,
-    send_template_editing: bool,
+    send_template_selected: Option<usize>,
+    send_template_dirty: bool,
     pub(crate) upload_url: String,
     palette_query: String,
     pub(crate) appearance_choice: u8,
@@ -390,10 +388,8 @@ impl Default for App {
             config_template_edit_commands: String::new(),
             config_template_dirty: false,
             send_templates: load_send_templates(),
-            send_template_name: String::new(),
-            send_template_items: Vec::new(),
-            send_template_original: None,
-            send_template_editing: false,
+            send_template_selected: None,
+            send_template_dirty: false,
             upload_url: config.upload_url,
             palette_query: String::new(),
             appearance_choice,
@@ -2066,10 +2062,8 @@ impl cpui::App for App {
                 session,
                 &mut self.send_history,
                 &mut self.send_templates,
-                &mut self.send_template_name,
-                &mut self.send_template_items,
-                &mut self.send_template_original,
-                &mut self.send_template_editing,
+                &mut self.send_template_selected,
+                &mut self.send_template_dirty,
             );
         }
 
