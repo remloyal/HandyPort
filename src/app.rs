@@ -97,6 +97,7 @@ pub struct App {
     config_template_name: String,
     config_template_selected: Option<usize>,
     config_template_edit_commands: String,
+    config_template_tab: u8,
     config_template_dirty: bool,
     send_templates: Vec<SendTemplate>,
     send_template_selected: Option<usize>,
@@ -386,6 +387,7 @@ impl Default for App {
             config_template_name: String::new(),
             config_template_selected: None,
             config_template_edit_commands: String::new(),
+            config_template_tab: 0,
             config_template_dirty: false,
             send_templates: load_send_templates(),
             send_template_selected: None,
@@ -2055,6 +2057,7 @@ impl cpui::App for App {
                 &mut self.commands,
                 &mut self.config_template_selected,
                 &mut self.config_template_edit_commands,
+                &mut self.config_template_tab,
                 &mut self.config_template_dirty,
             );
             send_templates_dialog_ui(

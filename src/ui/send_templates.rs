@@ -8,47 +8,7 @@ use crate::storage::{
 };
 use crate::template_script::{TemplateVars, run_template_script};
 use crate::text_utils::expand_send_template;
-
-fn content_preview(content: &str) -> String {
-    let mut label = content.replace(['\r', '\n'], " ");
-    if label.chars().count() > 48 {
-        label = label.chars().take(45).collect::<String>() + "…";
-    }
-    label
-}
-
-fn template_preview(template: &SendTemplate) -> String {
-    let first = template
-        .items
-        .first()
-        .map(|item| item.data.as_str())
-        .unwrap_or(template.content.as_str());
-    let mut label = content_preview(first);
-    if template.items.len() > 1 {
-        label.push_str(&format!(
-            " {} {} {}",
-            tr("等", "("),
-            template.items.len(),
-            tr("行", "rows)")
-        ));
-    }
-    label
-}
-
-/// 左侧列表按钮标题，过长时截断。
-fn short_label(name: &str) -> String {
-    let trimmed = name.trim();
-    if trimmed.is_empty() {
-        return tr("未命名", "Untitled").to_string();
-    }
-    let mut chars = trimmed.chars();
-    let head: String = chars.by_ref().take(8).collect();
-    if chars.next().is_some() {
-        format!("{head}…")
-    } else {
-        head
-    }
-}
+use crate::ui::selection_background;
 
 pub(crate) fn send_templates_dialog_ui(
     ui: &mut Ui<'_>,
@@ -84,53 +44,85 @@ pub(crate) fn send_templates_dialog_ui(
     let mut delete_clicked = false;
     let mut close_clicked = false;
     let current = (*selected).filter(|index| *index < templates.len());
+    let theme = ui.theme();
 
     ui.dialog("send_templates")
         .title(tr("发送模板", "Send Templates"))
         .children(|ui| {
-            ui.text(tr(
-                "每行支持命令或 Lua 脚本，可设延时与重复；点击模板可填入或发送。",
-                "Each row can be a Command or Lua Script with delay and repeat; click a template to fill or send.",
-            ))
-            .text_sm()
-            .muted()
-            .tooltip(tr(
-                "命令变量：{{date}} {{time}} {{datetime}} {{timestamp}} {{ms}} {{count}}\nLua 行：可多次 send(...) 或 return 字符串；可用 count/date/time/datetime/timestamp/ms\n延时：发送该行前等待的毫秒数",
-                "Command variables: {{date}} {{time}} {{datetime}} {{timestamp}} {{ms}} {{count}}\nLua rows: call send(...) or return a string; globals count/date/time/datetime/timestamp/ms\nDelay: wait in ms before sending that row",
-            ));
-            ui.separator();
-            ui.row().w_fill().gap(10.0).items_start().children(|ui| {
+            ui.row().w_fill().gap(12.0).items_start().children(|ui| {
                 // 左侧模板列表
-                ui.column().w(132.0).gap(4.0).children(|ui| {
-                    ui.text(tr("模板列表", "Templates")).text_sm().muted();
-                    if ui
-                        .button(tr("+ 新建", "+ New"))
-                        .small()
-                        .w_fill()
-                        .clicked()
-                    {
-                        new_clicked = true;
-                    }
-                    ui.scroll().w_fill().h(320.0).gap(4.0).children(|ui| {
-                        for (index, template) in templates.iter().enumerate() {
-                            let label = short_label(&template.name);
-                            if ui
-                                .button(label)
-                                .small()
-                                .w_fill()
-                                .when(*selected == Some(index), |button| button.primary())
-                                .tooltip(template_preview(template))
-                                .clicked()
-                            {
-                                select_idx = Some(index);
-                            }
+                ui.column().w(150.0).gap(6.0).children(|ui| {
+                    ui.row().w_fill().items_center().children(|ui| {
+                        ui.text(tr("模板", "Templates")).text_sm().muted();
+                        ui.spacer();
+                        if ui
+                            .button("+")
+                            .small()
+                            .ghost()
+                            .tooltip(tr("新建模板", "New Template"))
+                            .clicked()
+                        {
+                            new_clicked = true;
                         }
                     });
+                    let list_h = (templates.len() as f32 * 50.0).clamp(110.0, 280.0);
+                    ui.column()
+                        .w_fill()
+                        .p(4.0)
+                        .bg(theme.background.mix(theme.muted, 0.25))
+                        .border(1, theme.border)
+                        .rounded_sm()
+                        .children(|ui| {
+                            ui.scroll().w_fill().h(list_h).gap(2.0).children(|ui| {
+                                for (index, template) in templates.iter().enumerate() {
+                                    let selected = *selected == Some(index);
+                                    let total = template.items.len();
+                                    let enabled =
+                                        template.items.iter().filter(|item| item.enabled).count();
+                                    let brief = format!(
+                                        "{total} {} · {} {enabled} {}",
+                                        tr("行", "rows"),
+                                        tr("启用", "enabled"),
+                                        tr("行", "rows"),
+                                    );
+                                    let (_, response) = ui
+                                        .row()
+                                        .w_fill()
+                                        .px(6.0)
+                                        .py(5.0)
+                                        .rounded_sm()
+                                        .when(selected, |row| {
+                                            row.bg(selection_background(&theme))
+                                                .border(1, theme.accent)
+                                        })
+                                        .when(!selected, |row| {
+                                            row.hover(|s| {
+                                                s.bg(theme.background.mix(theme.muted, 0.35))
+                                            })
+                                        })
+                                        .children_with_response(|ui| {
+                                            ui.column().w_fill().gap(1.0).children(|ui| {
+                                                ui.text(&template.name)
+                                                    .text_sm()
+                                                    .w_fill()
+                                                    .truncate();
+                                                ui.text(brief)
+                                                    .text_sm()
+                                                    .muted()
+                                                    .w_fill()
+                                                    .truncate();
+                                            });
+                                        });
+                                    if response.clicked() {
+                                        select_idx = Some(index);
+                                    }
+                                }
+                            });
+                        });
                     ui.text(format!(
-                        "{}{}{}",
-                        tr("共 ", ""),
+                        "{} {}",
                         templates.len(),
-                        tr(" 个", " total")
+                        tr("个模板", "templates")
                     ))
                     .text_sm()
                     .muted();
@@ -163,13 +155,25 @@ pub(crate) fn send_templates_dialog_ui(
                         .w_fill()
                         .truncate();
                         ui.row().w_fill().gap(6.0).items_center().children(|ui| {
-                            if ui.button(tr("填入", "Fill")).small().clicked() {
+                            if ui
+                                .button(tr("填入", "Fill"))
+                                .small()
+                                .tooltip(tr(
+                                    "把模板首条启用行填入发送框",
+                                    "Fill the send box with the first enabled row",
+                                ))
+                                .clicked()
+                            {
                                 fill_clicked = true;
                             }
                             if ui
                                 .button(tr("发送", "Send"))
                                 .small()
                                 .primary()
+                                .tooltip(tr(
+                                    "命令变量：{{date}} {{time}} {{datetime}} {{timestamp}} {{ms}} {{count}}\nLua 行：可多次 send(...) 或 return 字符串；可用 count/date/time/datetime/timestamp/ms\n延时：发送该行前等待的毫秒数",
+                                    "Command variables: {{date}} {{time}} {{datetime}} {{timestamp}} {{ms}} {{count}}\nLua rows: call send(...) or return a string; globals count/date/time/datetime/timestamp/ms\nDelay: wait in ms before sending that row",
+                                ))
                                 .clicked()
                             {
                                 send_clicked = true;
@@ -177,9 +181,22 @@ pub(crate) fn send_templates_dialog_ui(
                             if ui.button(tr("保存", "Save")).small().clicked() {
                                 save_clicked = true;
                             }
-                            if ui.button(tr("删除", "Delete")).small().danger().clicked() {
-                                delete_clicked = true;
-                            }
+                            ui.spacer();
+                            let more = ui
+                                .button("⋯")
+                                .small()
+                                .ghost()
+                                .tooltip(tr("更多操作", "More actions"))
+                                .response();
+                            let _ = ui.popover(&more).children(|ui| {
+                                if ui
+                                    .menu_item(tr("删除模板", "Delete Template"))
+                                    .danger()
+                                    .clicked()
+                                {
+                                    delete_clicked = true;
+                                }
+                            });
                         });
                         let mut remove_item: Option<usize> = None;
                         let mut move_up_item: Option<usize> = None;
@@ -187,99 +204,106 @@ pub(crate) fn send_templates_dialog_ui(
                         let item_count = template.items.len();
                         for (item_index, item) in template.items.iter_mut().enumerate() {
                             let is_lua = item.kind == SendItemKind::Lua;
-                            ui.column().w_fill().gap(4.0).children(|ui| {
-                                ui.row().w_fill().gap(4.0).items_center().children(|ui| {
-                                    let enabled_changed = ui
-                                        .checkbox(&mut item.enabled, "")
-                                        .tooltip(tr("启用该行", "Enable this row"))
-                                        .changed();
-                                    let kind_opts = [
-                                        (SendItemKind::Text, tr("命令", "Command")),
-                                        (SendItemKind::Lua, tr("Lua 脚本", "Lua Script")),
-                                    ];
-                                    let kind_changed = ui
-                                        .select(&mut item.kind, &kind_opts)
-                                        .w(88)
-                                        .tooltip(tr("该行类型", "Row type"))
-                                        .changed();
-                                    let delay_changed = ui
-                                        .number_input(&mut item.delay_ms, 0..=60_000)
-                                        .no_steppers()
-                                        .w(50)
-                                        .tooltip(tr(
-                                            "发送该行前等待毫秒",
-                                            "Milliseconds to wait before sending this row",
-                                        ))
-                                        .changed();
-                                    let repeat_changed = ui
-                                        .number_input(&mut item.repeat, 1..=999)
-                                        .no_steppers()
-                                        .w(40)
-                                        .tooltip(tr("重复次数", "Repeat count"))
-                                        .changed();
-                                    if enabled_changed
-                                        || kind_changed
-                                        || delay_changed
-                                        || repeat_changed
+                            ui.column()
+                                .w_fill()
+                                .gap(4.0)
+                                .p(6.0)
+                                .bg(theme.background.mix(theme.muted, 0.25))
+                                .border(1, theme.border)
+                                .rounded_sm()
+                                .children(|ui| {
+                                    ui.row().w_fill().gap(4.0).items_center().children(|ui| {
+                                        let enabled_changed = ui
+                                            .checkbox(&mut item.enabled, "")
+                                            .tooltip(tr("启用该行", "Enable this row"))
+                                            .changed();
+                                        let kind_opts = [
+                                            (SendItemKind::Text, tr("命令", "Command")),
+                                            (SendItemKind::Lua, tr("Lua 脚本", "Lua Script")),
+                                        ];
+                                        let kind_changed = ui
+                                            .select(&mut item.kind, &kind_opts)
+                                            .w(88)
+                                            .tooltip(tr("该行类型", "Row type"))
+                                            .changed();
+                                        let delay_changed = ui
+                                            .number_input(&mut item.delay_ms, 0..=60_000)
+                                            .no_steppers()
+                                            .w(50)
+                                            .tooltip(tr(
+                                                "发送该行前等待毫秒",
+                                                "Milliseconds to wait before sending this row",
+                                            ))
+                                            .changed();
+                                        let repeat_changed = ui
+                                            .number_input(&mut item.repeat, 1..=999)
+                                            .no_steppers()
+                                            .w(40)
+                                            .tooltip(tr("重复次数", "Repeat count"))
+                                            .changed();
+                                        if enabled_changed
+                                            || kind_changed
+                                            || delay_changed
+                                            || repeat_changed
+                                        {
+                                            *dirty = true;
+                                        }
+                                        if ui
+                                            .button("↑")
+                                            .small()
+                                            .ghost()
+                                            .disabled(item_index == 0)
+                                            .tooltip(tr("上移该行", "Move row up"))
+                                            .clicked()
+                                        {
+                                            move_up_item = Some(item_index);
+                                        }
+                                        if ui
+                                            .button("↓")
+                                            .small()
+                                            .ghost()
+                                            .disabled(item_index + 1 >= item_count)
+                                            .tooltip(tr("下移该行", "Move row down"))
+                                            .clicked()
+                                        {
+                                            move_down_item = Some(item_index);
+                                        }
+                                        if ui
+                                            .button("×")
+                                            .small()
+                                            .ghost()
+                                            .tooltip(tr("删除该行", "Delete row"))
+                                            .clicked()
+                                        {
+                                            remove_item = Some(item_index);
+                                        }
+                                    });
+                                    if ui
+                                        .text_input(&mut item.description)
+                                        .w_fill()
+                                        .placeholder(tr("描述", "Desc"))
+                                        .changed()
                                     {
                                         *dirty = true;
                                     }
                                     if ui
-                                        .button("↑")
-                                        .small()
-                                        .ghost()
-                                        .disabled(item_index == 0)
-                                        .tooltip(tr("上移该行", "Move row up"))
-                                        .clicked()
+                                        .textarea(&mut item.data)
+                                        .mono()
+                                        .w_fill()
+                                        .multiline(if is_lua { 3 } else { 2 })
+                                        .placeholder(if is_lua {
+                                            tr(
+                                                "send(\"AT+...\")\n-- 可用 count/date/time/datetime/timestamp/ms",
+                                                "send(\"AT+...\")\n-- available: count/date/time/datetime/timestamp/ms",
+                                            )
+                                        } else {
+                                            tr("内容或变量", "Content or variable")
+                                        })
+                                        .changed()
                                     {
-                                        move_up_item = Some(item_index);
-                                    }
-                                    if ui
-                                        .button("↓")
-                                        .small()
-                                        .ghost()
-                                        .disabled(item_index + 1 >= item_count)
-                                        .tooltip(tr("下移该行", "Move row down"))
-                                        .clicked()
-                                    {
-                                        move_down_item = Some(item_index);
-                                    }
-                                    if ui
-                                        .button("×")
-                                        .small()
-                                        .ghost()
-                                        .tooltip(tr("删除该行", "Delete row"))
-                                        .clicked()
-                                    {
-                                        remove_item = Some(item_index);
+                                        *dirty = true;
                                     }
                                 });
-                                if ui
-                                    .text_input(&mut item.description)
-                                    .w_fill()
-                                    .placeholder(tr("描述", "Desc"))
-                                    .changed()
-                                {
-                                    *dirty = true;
-                                }
-                                if ui
-                                    .textarea(&mut item.data)
-                                    .mono()
-                                    .w_fill()
-                                    .multiline(if is_lua { 3 } else { 2 })
-                                    .placeholder(if is_lua {
-                                        tr(
-                                            "send(\"AT+...\")\n-- 可用 count/date/time/datetime/timestamp/ms",
-                                            "send(\"AT+...\")\n-- available: count/date/time/datetime/timestamp/ms",
-                                        )
-                                    } else {
-                                        tr("内容或变量", "Content or variable")
-                                    })
-                                    .changed()
-                                {
-                                    *dirty = true;
-                                }
-                            });
                         }
                         if let Some(item_index) = move_up_item {
                             if item_index > 0 && item_index < template.items.len() {
@@ -329,20 +353,27 @@ pub(crate) fn send_templates_dialog_ui(
                             }
                         });
                     } else {
-                        ui.text(tr(
-                            "暂无模板，点击左侧“新建”创建",
-                            "No templates yet. Use \"New\" on the left.",
-                        ))
-                        .text_sm()
-                        .muted();
+                        ui.column()
+                            .w_fill()
+                            .p(24.0)
+                            .items_center()
+                            .gap(6.0)
+                            .children(|ui| {
+                                ui.text(tr(
+                                    "暂无模板，点击左侧 + 新建",
+                                    "No templates yet. Click + on the left.",
+                                ))
+                                .text_sm()
+                                .muted();
+                            });
                     }
                 });
             });
             ui.separator();
             ui.row().w_fill().gap(8.0).items_center().children(|ui| {
                 ui.text(tr(
-                    "切换或关闭时自动保存修改",
-                    "Changes are saved on switch or close",
+                    "切换或关闭时自动保存",
+                    "Auto-saved on switch or close",
                 ))
                 .text_sm()
                 .muted();
