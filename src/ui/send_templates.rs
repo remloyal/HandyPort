@@ -38,7 +38,6 @@ pub(crate) fn send_templates_dialog_ui(
 
     let mut select_idx: Option<usize> = None;
     let mut new_clicked = false;
-    let mut save_clicked = false;
     let mut fill_clicked = false;
     let mut send_clicked = false;
     let mut delete_clicked = false;
@@ -49,9 +48,9 @@ pub(crate) fn send_templates_dialog_ui(
     ui.dialog("send_templates")
         .title(tr("发送模板", "Send Templates"))
         .children(|ui| {
-            ui.row().w_fill().gap(12.0).items_start().children(|ui| {
+            ui.row().w_fill().gap(16.0).items_start().children(|ui| {
                 // 左侧模板列表
-                ui.column().w(150.0).gap(6.0).children(|ui| {
+                ui.column().w(148.0).gap(4.0).children(|ui| {
                     ui.row().w_fill().items_center().children(|ui| {
                         ui.text(tr("模板", "Templates")).text_sm().muted();
                         ui.spacer();
@@ -65,70 +64,44 @@ pub(crate) fn send_templates_dialog_ui(
                             new_clicked = true;
                         }
                     });
-                    let list_h = (templates.len() as f32 * 50.0).clamp(110.0, 280.0);
-                    ui.column()
-                        .w_fill()
-                        .p(4.0)
-                        .bg(theme.background.mix(theme.muted, 0.25))
-                        .border(1, theme.border)
-                        .rounded_sm()
-                        .children(|ui| {
-                            ui.scroll().w_fill().h(list_h).gap(2.0).children(|ui| {
-                                for (index, template) in templates.iter().enumerate() {
-                                    let selected = *selected == Some(index);
-                                    let total = template.items.len();
-                                    let enabled =
-                                        template.items.iter().filter(|item| item.enabled).count();
-                                    let brief = format!(
-                                        "{total} {} · {} {enabled} {}",
-                                        tr("行", "rows"),
-                                        tr("启用", "enabled"),
-                                        tr("行", "rows"),
-                                    );
-                                    let (_, response) = ui
-                                        .row()
+                    let list_h = (templates.len() as f32 * 36.0).clamp(80.0, 250.0);
+                    ui.scroll().w_fill().h(list_h).gap(2.0).children(|ui| {
+                        for (index, template) in templates.iter().enumerate() {
+                            let selected = *selected == Some(index);
+                            let total = template.items.len();
+                            let enabled = template.items.iter().filter(|item| item.enabled).count();
+                            let brief = format!(
+                                "{total} {} · {} {enabled} {}",
+                                tr("行", "rows"),
+                                tr("启用", "enabled"),
+                                tr("行", "rows"),
+                            );
+                            let (_, response) = ui
+                                .row()
+                                .w_fill()
+                                .px(8.0)
+                                .py(6.0)
+                                .rounded_sm()
+                                .when(selected, |row| row.bg(selection_background(&theme)))
+                                .when(!selected, |row| {
+                                    row.hover(|s| s.bg(theme.background.mix(theme.muted, 0.35)))
+                                })
+                                .children_with_response(|ui| {
+                                    ui.text(&template.name)
+                                        .text_sm()
                                         .w_fill()
-                                        .px(6.0)
-                                        .py(5.0)
-                                        .rounded_sm()
-                                        .when(selected, |row| {
-                                            row.bg(selection_background(&theme))
-                                                .border(1, theme.accent)
-                                        })
-                                        .when(!selected, |row| {
-                                            row.hover(|s| {
-                                                s.bg(theme.background.mix(theme.muted, 0.35))
-                                            })
-                                        })
-                                        .children_with_response(|ui| {
-                                            ui.column().w_fill().gap(1.0).children(|ui| {
-                                                ui.text(&template.name)
-                                                    .text_sm()
-                                                    .w_fill()
-                                                    .truncate();
-                                                ui.text(brief)
-                                                    .text_sm()
-                                                    .muted()
-                                                    .w_fill()
-                                                    .truncate();
-                                            });
-                                        });
-                                    if response.clicked() {
-                                        select_idx = Some(index);
-                                    }
-                                }
-                            });
-                        });
-                    ui.text(format!(
-                        "{} {}",
-                        templates.len(),
-                        tr("个模板", "templates")
-                    ))
-                    .text_sm()
-                    .muted();
+                                        .truncate()
+                                        .when(selected, |text| text.text_color(theme.accent));
+                                });
+                            ui.tooltip(&response, brief);
+                            if response.clicked() {
+                                select_idx = Some(index);
+                            }
+                        }
+                    });
                 });
                 // 右侧编辑区
-                ui.column().w_fill().gap(6.0).children(|ui| {
+                ui.column().w_fill().gap(8.0).children(|ui| {
                     if let Some(index) = current {
                         let template = &mut templates[index];
                         if ui
@@ -154,10 +127,20 @@ pub(crate) fn send_templates_dialog_ui(
                         .muted()
                         .w_fill()
                         .truncate();
-                        ui.row().w_fill().gap(6.0).items_center().children(|ui| {
+                        ui.row().w_fill().gap(8.0).items_center().children(|ui| {
+                            if ui
+                                .button(tr("删除", "Delete"))
+                                .small()
+                                .ghost()
+                                .clicked()
+                            {
+                                delete_clicked = true;
+                            }
+                            ui.spacer();
                             if ui
                                 .button(tr("填入", "Fill"))
                                 .small()
+                                .ghost()
                                 .tooltip(tr(
                                     "把模板首条启用行填入发送框",
                                     "Fill the send box with the first enabled row",
@@ -165,6 +148,9 @@ pub(crate) fn send_templates_dialog_ui(
                                 .clicked()
                             {
                                 fill_clicked = true;
+                            }
+                            if ui.button(tr("关闭", "Close")).small().ghost().clicked() {
+                                close_clicked = true;
                             }
                             if ui
                                 .button(tr("发送", "Send"))
@@ -178,25 +164,6 @@ pub(crate) fn send_templates_dialog_ui(
                             {
                                 send_clicked = true;
                             }
-                            if ui.button(tr("保存", "Save")).small().clicked() {
-                                save_clicked = true;
-                            }
-                            ui.spacer();
-                            let more = ui
-                                .button("⋯")
-                                .small()
-                                .ghost()
-                                .tooltip(tr("更多操作", "More actions"))
-                                .response();
-                            let _ = ui.popover(&more).children(|ui| {
-                                if ui
-                                    .menu_item(tr("删除模板", "Delete Template"))
-                                    .danger()
-                                    .clicked()
-                                {
-                                    delete_clicked = true;
-                                }
-                            });
                         });
                         let mut remove_item: Option<usize> = None;
                         let mut move_up_item: Option<usize> = None;
@@ -208,8 +175,7 @@ pub(crate) fn send_templates_dialog_ui(
                                 .w_fill()
                                 .gap(4.0)
                                 .p(6.0)
-                                .bg(theme.background.mix(theme.muted, 0.25))
-                                .border(1, theme.border)
+                                .bg(theme.background.mix(theme.muted, 0.18))
                                 .rounded_sm()
                                 .children(|ui| {
                                     ui.row().w_fill().gap(4.0).items_center().children(|ui| {
@@ -335,6 +301,7 @@ pub(crate) fn send_templates_dialog_ui(
                             if ui
                                 .button(tr("+ 添加命令", "+ Add Command"))
                                 .small()
+                                .ghost()
                                 .clicked()
                             {
                                 template.items.push(SendTemplateItem::default());
@@ -343,6 +310,7 @@ pub(crate) fn send_templates_dialog_ui(
                             if ui
                                 .button(tr("+ 添加 Lua 脚本", "+ Add Lua Script"))
                                 .small()
+                                .ghost()
                                 .clicked()
                             {
                                 template.items.push(SendTemplateItem {
@@ -365,22 +333,12 @@ pub(crate) fn send_templates_dialog_ui(
                                 ))
                                 .text_sm()
                                 .muted();
+                                if ui.button(tr("关闭", "Close")).small().ghost().clicked() {
+                                    close_clicked = true;
+                                }
                             });
                     }
                 });
-            });
-            ui.separator();
-            ui.row().w_fill().gap(8.0).items_center().children(|ui| {
-                ui.text(tr(
-                    "切换或关闭时自动保存",
-                    "Auto-saved on switch or close",
-                ))
-                .text_sm()
-                .muted();
-                ui.spacer();
-                if ui.button(tr("关闭", "Close")).small().clicked() {
-                    close_clicked = true;
-                }
             });
         });
 
@@ -412,22 +370,6 @@ pub(crate) fn send_templates_dialog_ui(
         *selected = Some(index);
         let _ = save_send_templates(templates);
         *dirty = false;
-    }
-    if save_clicked {
-        if let Some(index) = current {
-            if index < templates.len() {
-                let template = &mut templates[index];
-                template.content = template
-                    .items
-                    .first()
-                    .map(|item| item.data.clone())
-                    .unwrap_or_default();
-                template.normalize();
-                let _ = save_send_templates(templates);
-                *dirty = false;
-                session.toast = Some(tr("模板已保存", "Template saved").to_string());
-            }
-        }
     }
     let now_ms = Local::now().timestamp_millis();
     if fill_clicked {
