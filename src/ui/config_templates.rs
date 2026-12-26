@@ -104,11 +104,15 @@ pub(crate) fn config_templates_dialog_ui(
             if !*editing {
                 // 列表视图
                 ui.text(tr(
-                    "保存当前会话的连接、显示、自定义解析、Modbus 与可视化等设置；应用模板时保留当前会话标题。",
-                    "Save the current session's connection, display, custom parser, Modbus and visualization settings; applying a template keeps the current session title.",
+                    "保存连接、显示、解析、Modbus、脚本与快捷命令；应用时保留当前会话标题。",
+                    "Save connection, display, parser, Modbus, script and quick commands; applying keeps the session title.",
                 ))
                 .text_sm()
-                .muted();
+                .muted()
+                .tooltip(tr(
+                    "模板包含当前会话的串口/HID/网络、协议、可视化、Lua 脚本与快捷命令；应用模板会先关闭当前连接。",
+                    "Templates include the session's COM/HID/Network, protocol, visualization, Lua script and quick commands; applying closes the current connection first.",
+                ));
                 ui.row().w_fill().gap(8.0).items_center().children(|ui| {
                     ui.text_input(save_name)
                         .w_fill()
@@ -158,31 +162,68 @@ pub(crate) fn config_templates_dialog_ui(
                 let summaries: Vec<String> = templates.iter().map(template_summary).collect();
                 for index in 0..templates.len() {
                     ui.row().w_fill().gap(6.0).items_center().children(|ui| {
-                        ui.text(&templates[index].name)
-                            .text_sm()
-                            .w_fill()
-                            .truncate();
-                        ui.text(&summaries[index]).text_sm().muted().truncate();
-                        if ui.button(tr("应用", "Apply")).small().clicked() {
+                        ui.column().w_fill().gap(2.0).children(|ui| {
+                            ui.text(&templates[index].name)
+                                .text_sm()
+                                .w_fill()
+                                .truncate();
+                            ui.text(&summaries[index])
+                                .text_sm()
+                                .muted()
+                                .w_fill()
+                                .truncate();
+                        });
+                        if ui.button(tr("应用", "Apply")).small().primary().clicked() {
                             apply_idx = Some(index);
                         }
-                        if ui.button(tr("编辑", "Edit")).small().clicked() {
-                            edit_idx = Some(index);
-                        }
-                        if ui.button(tr("删除", "Delete")).small().clicked() {
-                            remove_idx = Some(index);
-                        }
+                        let more = ui
+                            .button("⋯")
+                            .small()
+                            .ghost()
+                            .tooltip(tr("更多操作", "More actions"))
+                            .response();
+                        let _ = ui.popover(&more).children(|ui| {
+                            if ui.menu_item(tr("编辑", "Edit")).clicked() {
+                                edit_idx = Some(index);
+                            }
+                            if ui
+                                .menu_item(tr("删除", "Delete"))
+                                .danger()
+                                .clicked()
+                            {
+                                remove_idx = Some(index);
+                            }
+                        });
                     });
                 }
             } else {
                 // 编辑视图
-                ui.text(if edit_original.is_some() {
-                    tr("编辑模板", "Edit Template")
-                } else {
-                    tr("新建模板", "New Template")
-                })
-                .text_sm()
-                .muted();
+                ui.row().w_fill().gap(8.0).items_center().children(|ui| {
+                    if ui
+                        .button(tr("← 返回列表", "← Back"))
+                        .small()
+                        .clicked()
+                    {
+                        clear_editor(edit_original, edit_name, edit_script, edit_commands);
+                        *editing = false;
+                    }
+                    ui.text(if edit_original.is_some() {
+                        tr("编辑模板", "Edit Template")
+                    } else {
+                        tr("新建模板", "New Template")
+                    })
+                    .text_sm()
+                    .muted();
+                    ui.spacer();
+                    if ui
+                        .button(tr("保存模板", "Save Template"))
+                        .small()
+                        .primary()
+                        .clicked()
+                    {
+                        save_editor = true;
+                    }
+                });
                 ui.text(tr("名称", "Name")).text_sm().muted();
                 ui.text_input(edit_name)
                     .w_fill()
@@ -209,21 +250,8 @@ pub(crate) fn config_templates_dialog_ui(
                 .text_sm()
                 .muted();
                 ui.row().w_fill().gap(8.0).items_center().children(|ui| {
-                    if ui
-                        .button(tr("保存模板", "Save Template"))
-                        .small()
-                        .primary()
-                        .clicked()
-                    {
-                        save_editor = true;
-                    }
-                    if ui.button(tr("清空", "Clear")).small().clicked() {
+                    if ui.button(tr("清空编辑", "Clear Editor")).small().clicked() {
                         clear_editor_requested = true;
-                    }
-                    ui.spacer();
-                    if ui.button(tr("取消", "Cancel")).small().clicked() {
-                        clear_editor(edit_original, edit_name, edit_script, edit_commands);
-                        *editing = false;
                     }
                 });
             }
