@@ -63,16 +63,19 @@ fn format_edit_commands(commands: &[QuickCommand]) -> String {
         .join("\n")
 }
 
-fn clear_editor(
-    edit_original: &mut Option<String>,
-    edit_name: &mut String,
-    edit_script: &mut String,
-    edit_commands: &mut String,
-) {
-    edit_original.take();
-    edit_name.clear();
-    edit_script.clear();
-    edit_commands.clear();
+/// 左侧列表按钮标题，过长时截断。
+fn short_label(name: &str) -> String {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return tr("未命名", "Untitled").to_string();
+    }
+    let mut chars = trimmed.chars();
+    let head: String = chars.by_ref().take(8).collect();
+    if chars.next().is_some() {
+        format!("{head}…")
+    } else {
+        head
+    }
 }
 
 pub(crate) fn config_templates_dialog_ui(
@@ -81,233 +84,263 @@ pub(crate) fn config_templates_dialog_ui(
     templates: &mut Vec<ConfigTemplate>,
     save_name: &mut String,
     commands: &mut Vec<QuickCommand>,
-    editing: &mut bool,
-    edit_original: &mut Option<String>,
-    edit_name: &mut String,
-    edit_script: &mut String,
+    selected: &mut Option<usize>,
     edit_commands: &mut String,
+    dirty: &mut bool,
 ) {
-    // 关闭后重置视图，下次打开回到列表页
+    // 关闭后保存未落盘修改并重置选择，下次打开重新选中首个模板
     if !ui.is_dialog_open("config_templates") {
-        *editing = false;
+        if *dirty {
+            let _ = save_config_templates(templates);
+            *dirty = false;
+        }
+        *selected = None;
         return;
     }
-    let mut persist = false;
+    if templates.is_empty() {
+        *selected = None;
+        edit_commands.clear();
+    } else if match *selected {
+        Some(index) => index >= templates.len(),
+        None => true,
+    } {
+        *selected = Some(0);
+        *edit_commands = format_edit_commands(&templates[0].commands);
+    }
+
+    let mut select_idx: Option<usize> = None;
+    let mut new_clicked = false;
+    let mut save_current_clicked = false;
+    let mut save_clicked = false;
     let mut apply_idx: Option<usize> = None;
-    let mut edit_idx: Option<usize> = None;
-    let mut remove_idx: Option<usize> = None;
-    let mut save_editor = false;
-    let mut clear_editor_requested = false;
+    let mut delete_idx: Option<usize> = None;
+    let mut close_clicked = false;
+    let current = (*selected).filter(|index| *index < templates.len());
+
     ui.dialog("config_templates")
         .title(tr("配置模板", "Config Templates"))
         .children(|ui| {
-            if !*editing {
-                // 列表视图
-                ui.text(tr(
-                    "保存连接、显示、解析、Modbus、脚本与快捷命令；应用时保留当前会话标题。",
-                    "Save connection, display, parser, Modbus, script and quick commands; applying keeps the session title.",
-                ))
-                .text_sm()
-                .muted()
-                .tooltip(tr(
-                    "模板包含当前会话的串口/HID/网络、协议、可视化、Lua 脚本与快捷命令；应用模板会先关闭当前连接。",
-                    "Templates include the session's COM/HID/Network, protocol, visualization, Lua script and quick commands; applying closes the current connection first.",
-                ));
-                ui.row().w_fill().gap(8.0).items_center().children(|ui| {
-                    ui.text_input(save_name)
-                        .w_fill()
-                        .placeholder(tr("模板名称", "Template name"));
-                    if ui.button(tr("保存当前", "Save Current")).small().clicked() {
-                        let trimmed = save_name.trim();
-                        let template_name = if trimmed.is_empty() {
-                            tr("未命名", "Untitled").to_string()
-                        } else {
-                            trimmed.to_string()
-                        };
-                        let state = session.to_state();
-                        if let Some(existing) = templates.iter_mut().find(|t| t.name == template_name)
-                        {
-                            existing.state = state;
-                            existing.commands = commands.clone();
-                        } else {
-                            templates.push(ConfigTemplate {
-                                name: template_name,
-                                state,
-                                commands: commands.clone(),
-                            });
-                        }
-                        save_name.clear();
-                        persist = true;
-                        session.toast = Some(tr("模板已保存", "Template saved").to_string());
-                    }
-                });
-                ui.row().w_fill().gap(8.0).items_center().children(|ui| {
-                    if ui
-                        .button(tr("+ 新建模板", "+ New Template"))
-                        .small()
-                        .clicked()
-                    {
-                        clear_editor(edit_original, edit_name, edit_script, edit_commands);
-                        *editing = true;
-                    }
-                    ui.spacer();
-                    if ui.button(tr("关闭", "Close")).small().clicked() {
-                        ui.close_dialog("config_templates");
-                    }
-                });
-                ui.separator();
-                if templates.is_empty() {
-                    ui.text(tr("暂无模板", "No templates yet")).text_sm().muted();
-                }
-                let summaries: Vec<String> = templates.iter().map(template_summary).collect();
-                for index in 0..templates.len() {
-                    ui.row().w_fill().gap(6.0).items_center().children(|ui| {
-                        ui.column().w_fill().gap(2.0).children(|ui| {
-                            ui.text(&templates[index].name)
-                                .text_sm()
-                                .w_fill()
-                                .truncate();
-                            ui.text(&summaries[index])
-                                .text_sm()
-                                .muted()
-                                .w_fill()
-                                .truncate();
-                        });
-                        if ui.button(tr("应用", "Apply")).small().primary().clicked() {
-                            apply_idx = Some(index);
-                        }
-                        let more = ui
-                            .button("⋯")
-                            .small()
-                            .ghost()
-                            .tooltip(tr("更多操作", "More actions"))
-                            .response();
-                        let _ = ui.popover(&more).children(|ui| {
-                            if ui.menu_item(tr("编辑", "Edit")).clicked() {
-                                edit_idx = Some(index);
-                            }
-                            if ui
-                                .menu_item(tr("删除", "Delete"))
-                                .danger()
-                                .clicked()
-                            {
-                                remove_idx = Some(index);
-                            }
-                        });
-                    });
-                }
-            } else {
-                // 编辑视图
-                ui.row().w_fill().gap(8.0).items_center().children(|ui| {
-                    if ui
-                        .button(tr("← 返回列表", "← Back"))
-                        .small()
-                        .clicked()
-                    {
-                        clear_editor(edit_original, edit_name, edit_script, edit_commands);
-                        *editing = false;
-                    }
-                    ui.text(if edit_original.is_some() {
-                        tr("编辑模板", "Edit Template")
-                    } else {
-                        tr("新建模板", "New Template")
-                    })
-                    .text_sm()
-                    .muted();
-                    ui.spacer();
-                    if ui
-                        .button(tr("保存模板", "Save Template"))
-                        .small()
-                        .primary()
-                        .clicked()
-                    {
-                        save_editor = true;
-                    }
-                });
-                ui.text(tr("名称", "Name")).text_sm().muted();
-                ui.text_input(edit_name)
+            ui.text(tr(
+                "保存连接、显示、解析、Modbus、脚本与快捷命令；应用时保留当前会话标题。",
+                "Save connection, display, parser, Modbus, script and quick commands; applying keeps the session title.",
+            ))
+            .text_sm()
+            .muted()
+            .tooltip(tr(
+                "模板包含当前会话的串口/HID/网络、协议、可视化、Lua 脚本与快捷命令；应用模板会先关闭当前连接。",
+                "Templates include the session's COM/HID/Network, protocol, visualization, Lua script and quick commands; applying closes the current connection first.",
+            ));
+            ui.row().w_fill().gap(8.0).items_center().children(|ui| {
+                ui.text_input(save_name)
                     .w_fill()
                     .placeholder(tr("模板名称", "Template name"));
-                ui.text(tr("Lua 脚本", "Lua Script")).text_sm().muted();
-                ui.textarea(edit_script)
-                    .mono()
-                    .w_fill()
-                    .multiline(6)
-                    .placeholder(tr("-- Lua 脚本...", "-- Lua script..."));
-                ui.text(tr("快捷命令", "Quick Commands")).text_sm().muted();
-                ui.textarea(edit_commands)
-                    .mono()
-                    .w_fill()
-                    .multiline(4)
-                    .placeholder(tr(
-                        "分组/名称=内容（分组可省略），每行一条",
-                        "Group/Name=content (group optional), one per line",
-                    ));
+                if ui
+                    .button(tr("保存当前", "Save Current"))
+                    .small()
+                    .clicked()
+                {
+                    save_current_clicked = true;
+                }
+            });
+            ui.separator();
+            ui.row().w_fill().gap(10.0).items_start().children(|ui| {
+                ui.column().w(132.0).gap(4.0).children(|ui| {
+                    ui.text(tr("模板列表", "Templates")).text_sm().muted();
+                    if ui
+                        .button(tr("+ 新建", "+ New"))
+                        .small()
+                        .w_fill()
+                        .clicked()
+                    {
+                        new_clicked = true;
+                    }
+                    ui.scroll().w_fill().h(300.0).gap(4.0).children(|ui| {
+                        for (index, template) in templates.iter().enumerate() {
+                            let label = short_label(&template.name);
+                            if ui
+                                .button(label)
+                                .small()
+                                .w_fill()
+                                .when(*selected == Some(index), |button| button.primary())
+                                .clicked()
+                            {
+                                select_idx = Some(index);
+                            }
+                        }
+                    });
+                    ui.text(format!(
+                        "{}{}{}",
+                        tr("共 ", ""),
+                        templates.len(),
+                        tr(" 个", " total")
+                    ))
+                    .text_sm()
+                    .muted();
+                });
+                ui.column().w_fill().gap(6.0).children(|ui| {
+                    if let Some(index) = current {
+                        if ui
+                            .text_input(&mut templates[index].name)
+                            .w_fill()
+                            .placeholder(tr("模板名称", "Template name"))
+                            .changed()
+                        {
+                            *dirty = true;
+                        }
+                        let summary = template_summary(&templates[index]);
+                        ui.text(summary).text_sm().muted().w_fill().truncate();
+                        ui.text(tr("Lua 脚本", "Lua Script")).text_sm().muted();
+                        let script_changed = ui
+                            .textarea(&mut templates[index].state.script_source)
+                            .mono()
+                            .w_fill()
+                            .multiline(7)
+                            .placeholder(tr("-- Lua 脚本...", "-- Lua script..."))
+                            .changed();
+                        if script_changed {
+                            let state = &mut templates[index].state;
+                            state.script_enabled = !state.script_source.trim().is_empty();
+                            *dirty = true;
+                        }
+                        ui.text(tr("快捷命令", "Quick Commands")).text_sm().muted();
+                        let commands_changed = ui
+                            .textarea(edit_commands)
+                            .mono()
+                            .w_fill()
+                            .multiline(5)
+                            .placeholder(tr(
+                                "分组/名称=内容（分组可省略），每行一条",
+                                "Group/Name=content (group optional), one per line",
+                            ))
+                            .changed();
+                        if commands_changed {
+                            templates[index].commands = parse_edit_commands(edit_commands);
+                            *dirty = true;
+                        }
+                        ui.text(tr(
+                            "快捷命令格式：分组/名称=内容（分组可省略），每行一条",
+                            "Quick command format: Group/Name=content (group optional), one per line",
+                        ))
+                        .text_sm()
+                        .muted();
+                        ui.row().w_fill().gap(6.0).items_center().children(|ui| {
+                            if ui
+                                .button(tr("保存修改", "Save"))
+                                .small()
+                                .primary()
+                                .clicked()
+                            {
+                                save_clicked = true;
+                            }
+                            if ui.button(tr("应用", "Apply")).small().clicked() {
+                                apply_idx = Some(index);
+                            }
+                            if ui.button(tr("删除", "Delete")).small().danger().clicked() {
+                                delete_idx = Some(index);
+                            }
+                        });
+                    } else {
+                        ui.text(tr(
+                            "暂无模板，点击左侧“新建”或上方“保存当前”创建",
+                            "No templates yet. Use \"New\" on the left or \"Save Current\" above.",
+                        ))
+                        .text_sm()
+                        .muted();
+                    }
+                });
+            });
+            ui.separator();
+            ui.row().w_fill().gap(8.0).items_center().children(|ui| {
                 ui.text(tr(
-                    "快捷命令格式：分组/名称=内容（分组可省略），每行一条",
-                    "Quick command format: Group/Name=content (group optional), one per line",
+                    "切换或关闭时自动保存修改",
+                    "Changes are saved on switch or close",
                 ))
                 .text_sm()
                 .muted();
-                ui.row().w_fill().gap(8.0).items_center().children(|ui| {
-                    if ui.button(tr("清空编辑", "Clear Editor")).small().clicked() {
-                        clear_editor_requested = true;
-                    }
-                });
-            }
+                ui.spacer();
+                if ui.button(tr("关闭", "Close")).small().clicked() {
+                    close_clicked = true;
+                }
+            });
         });
-    if save_editor {
-        let template_name = edit_name.trim().to_string();
-        if template_name.is_empty() {
-            session.toast =
-                Some(tr("模板名称不能为空", "Template name cannot be empty").to_string());
-        } else {
-            let parsed = parse_edit_commands(edit_commands);
-            let position = edit_original
-                .as_ref()
-                .and_then(|original| templates.iter().position(|t| &t.name == original))
-                .or_else(|| templates.iter().position(|t| t.name == template_name));
-            if let Some(index) = position {
-                let existing = &mut templates[index];
-                existing.name = template_name;
-                existing.state.script_source = edit_script.clone();
-                existing.state.script_enabled = !edit_script.trim().is_empty();
-                existing.commands = parsed;
-            } else {
-                let mut state = SessionState::default();
-                state.script_source = edit_script.clone();
-                state.script_enabled = !edit_script.trim().is_empty();
-                templates.push(ConfigTemplate {
-                    name: template_name,
-                    state,
-                    commands: parsed,
-                });
+
+    if let Some(index) = select_idx {
+        if index < templates.len() && *selected != Some(index) {
+            // 切换前落盘已修改内容，再加载新模板的快捷命令文本
+            if *dirty {
+                let _ = save_config_templates(templates);
+                *dirty = false;
             }
-            clear_editor(edit_original, edit_name, edit_script, edit_commands);
-            *editing = false;
-            persist = true;
-            session.toast = Some(tr("模板已保存", "Template saved").to_string());
+            *selected = Some(index);
+            *edit_commands = format_edit_commands(&templates[index].commands);
         }
     }
-    if clear_editor_requested {
-        clear_editor(edit_original, edit_name, edit_script, edit_commands);
-    }
-    if let Some(index) = edit_idx {
-        if let Some(template) = templates.get(index) {
-            *edit_original = Some(template.name.clone());
-            *edit_name = template.name.clone();
-            *edit_script = template.state.script_source.clone();
-            *edit_commands = format_edit_commands(&template.commands);
-            *editing = true;
+    if new_clicked {
+        let base = tr("新模板", "New Template");
+        let mut name = base.to_string();
+        let mut suffix = 2;
+        while templates.iter().any(|template| template.name == name) {
+            name = format!("{base} {suffix}");
+            suffix += 1;
         }
+        let index = templates.len();
+        templates.push(ConfigTemplate {
+            name,
+            state: SessionState::default(),
+            commands: Vec::new(),
+        });
+        *selected = Some(index);
+        edit_commands.clear();
+        let _ = save_config_templates(templates);
+        *dirty = false;
+    }
+    if save_current_clicked {
+        let trimmed = save_name.trim();
+        let template_name = if trimmed.is_empty() {
+            tr("未命名", "Untitled").to_string()
+        } else {
+            trimmed.to_string()
+        };
+        let state = session.to_state();
+        let existing = templates
+            .iter()
+            .position(|template| template.name == template_name);
+        let index = if let Some(index) = existing {
+            let template = &mut templates[index];
+            template.state = state;
+            template.commands = commands.clone();
+            index
+        } else {
+            templates.push(ConfigTemplate {
+                name: template_name,
+                state,
+                commands: commands.clone(),
+            });
+            templates.len() - 1
+        };
+        *selected = Some(index);
+        *edit_commands = format_edit_commands(&templates[index].commands);
+        save_name.clear();
+        let _ = save_config_templates(templates);
+        *dirty = false;
+        session.toast = Some(tr("模板已保存", "Template saved").to_string());
+    }
+    if save_clicked {
+        let _ = save_config_templates(templates);
+        *dirty = false;
+        session.toast = Some(tr("模板已保存", "Template saved").to_string());
     }
     if let Some(index) = apply_idx {
-        if let Some(template) = templates.get(index) {
-            let template_name = template.name.clone();
-            let template_commands = template.commands.clone();
-            session.apply_template(&template.state);
+        if index < templates.len() {
+            let template_name = templates[index].name.clone();
+            let template_commands = templates[index].commands.clone();
+            session.apply_template(&templates[index].state);
             *commands = template_commands;
             let _ = crate::storage::save_commands(commands);
+            if *dirty {
+                let _ = save_config_templates(templates);
+                *dirty = false;
+            }
             session.toast = Some(format!(
                 "{} {template_name}",
                 tr("已应用模板", "Applied template")
@@ -315,14 +348,27 @@ pub(crate) fn config_templates_dialog_ui(
             ui.close_dialog("config_templates");
         }
     }
-    if let Some(index) = remove_idx {
+    if let Some(index) = delete_idx {
         if index < templates.len() {
             templates.remove(index);
-            persist = true;
+            *dirty = false;
+            let _ = save_config_templates(templates);
+            if templates.is_empty() {
+                *selected = None;
+                edit_commands.clear();
+            } else {
+                let next = index.min(templates.len() - 1);
+                *selected = Some(next);
+                *edit_commands = format_edit_commands(&templates[next].commands);
+            }
         }
     }
-    if persist {
-        let _ = save_config_templates(templates);
+    if close_clicked {
+        if *dirty {
+            let _ = save_config_templates(templates);
+            *dirty = false;
+        }
+        ui.close_dialog("config_templates");
     }
 }
 
