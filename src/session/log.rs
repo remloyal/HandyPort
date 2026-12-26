@@ -16,6 +16,7 @@ impl Session {
         self.clear_log_selection();
         self.log_scroll_y = 0.0;
         self.log_scroll_drag = None;
+        self.log_last_click = None;
     }
 
     /// 选区按 (行 id, 字节偏移) 排序后的起止端点。

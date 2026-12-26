@@ -414,6 +414,38 @@ const LEFT_PAD: f32 = 4.0;
 const GAP: f32 = 6.0;
 const SCROLL_W: f32 = 8.0;
 
+/// 双击选词：返回 byte 所在单词的字节区间（非单词字符则选该字符）。
+fn word_span(text: &str, byte: usize) -> (usize, usize) {
+    fn is_word(ch: char) -> bool {
+        ch.is_alphanumeric() || matches!(ch, '_' | '-' | '.' | ':' | '/')
+    }
+    let byte = clamp_char_boundary(text, byte);
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    if chars.is_empty() {
+        return (0, 0);
+    }
+    let mut k = chars.iter().position(|(i, _)| *i >= byte).unwrap_or(chars.len());
+    if k >= chars.len() {
+        k = chars.len() - 1;
+    }
+    if !is_word(chars[k].1) {
+        let start = chars[k].0;
+        return (start, start + chars[k].1.len_utf8());
+    }
+    let mut start_k = k;
+    while start_k > 0 && is_word(chars[start_k - 1].1) {
+        start_k -= 1;
+    }
+    let mut end_k = k;
+    while end_k + 1 < chars.len() && is_word(chars[end_k + 1].1) {
+        end_k += 1;
+    }
+    (
+        chars[start_k].0,
+        chars[end_k].0 + chars[end_k].1.len_utf8(),
+    )
+}
+
 fn clamp_char_boundary(text: &str, byte: usize) -> usize {
     let mut b = byte.min(text.len());
     while b > 0 && !text.is_char_boundary(b) {
@@ -476,6 +508,7 @@ pub(crate) fn log_ui(ui: &mut Ui<'_>, session: &mut Session) {
     let input_scroll = ui.input().scroll;
     let input_shift = ui.input().shift;
 
+    let row_count = session.rows.len();
     let rows = &session.rows;
     let selected_bg = selection_background(&theme);
     let search_needle = session.log_search.trim().to_lowercase();
@@ -490,7 +523,9 @@ pub(crate) fn log_ui(ui: &mut Ui<'_>, session: &mut Session) {
     let mut scroll_y = session.log_scroll_y;
     let mut scroll_drag = session.log_scroll_drag;
     let mut auto_scroll = session.auto_scroll;
+    let mut last_click = session.log_last_click;
     let mut hovered = false;
+    let mut canvas_response = None;
 
     ui.column()
         .w_fill()
@@ -605,13 +640,35 @@ pub(crate) fn log_ui(ui: &mut Ui<'_>, session: &mut Session) {
 
                 if input_pressed && !on_scrollbar {
                     if let Some(pos) = hit_pos {
-                        if input_shift && sel_anchor.is_some() {
-                            sel_end = Some(pos);
+                        let now = std::time::Instant::now();
+                        let double = last_click.is_some_and(|(at, prev)| {
+                            prev.row == pos.row
+                                && now.duration_since(at) < std::time::Duration::from_millis(400)
+                        });
+                        if double {
+                            if let Some(row) = rows.iter().find(|row| row.id == pos.row) {
+                                let (start, end) = word_span(&row.text, pos.byte);
+                                sel_anchor = Some(LogPos {
+                                    row: pos.row,
+                                    byte: start,
+                                });
+                                sel_end = Some(LogPos {
+                                    row: pos.row,
+                                    byte: end,
+                                });
+                                selecting = false;
+                                last_click = None;
+                            }
                         } else {
-                            sel_anchor = Some(pos);
-                            sel_end = Some(pos);
+                            if input_shift && sel_anchor.is_some() {
+                                sel_end = Some(pos);
+                            } else {
+                                sel_anchor = Some(pos);
+                                sel_end = Some(pos);
+                            }
+                            selecting = true;
+                            last_click = Some((now, pos));
                         }
-                        selecting = true;
                     }
                 }
                 if selecting && input_down {
@@ -719,6 +776,7 @@ pub(crate) fn log_ui(ui: &mut Ui<'_>, session: &mut Session) {
             });
             let rect = response.rect();
             hovered = input_pointer.is_some_and(|(px, py)| rect.contains(px, py));
+            canvas_response = Some(response);
         });
 
     session.log_sel_anchor = sel_anchor;
@@ -727,7 +785,64 @@ pub(crate) fn log_ui(ui: &mut Ui<'_>, session: &mut Session) {
     session.log_scroll_y = scroll_y;
     session.log_scroll_drag = scroll_drag;
     session.auto_scroll = auto_scroll;
+    session.log_last_click = last_click;
     session.log_hovered = hovered;
+
+    if let Some(response) = canvas_response {
+        // 右键菜单：复制选区 / 全选 / 清空日志
+        let has_selection = session.selected_log_count() > 0;
+        let _ = ui.context_menu(&response).children(|ui| {
+            if ui
+                .menu_item(tr("复制", "Copy"))
+                .disabled(!has_selection)
+                .clicked()
+            {
+                let text = session.copy_selected_text();
+                if !text.is_empty() {
+                    let count = session.selected_log_count();
+                    ui.copy_text(text.as_str());
+                    session.toast = Some(format!(
+                        "{} {count} {}",
+                        tr("已复制", "Copied"),
+                        tr("行", "lines")
+                    ));
+                }
+            }
+            if ui.menu_item(tr("全选", "Select All")).clicked() {
+                session.select_all_log();
+            }
+            ui.menu_separator();
+            if ui
+                .menu_item(tr("清空日志", "Clear Log"))
+                .danger()
+                .clicked()
+            {
+                session.clear_log();
+            }
+        });
+
+        // 键盘滚动：PageUp/PageDown/Home/End（鼠标位于日志区时）
+        if session.log_hovered {
+            let rect = response.rect();
+            let max_scroll = (row_count as f32 * ROW_H + TOP_PAD * 2.0 - rect.h).max(0.0);
+            let page = (rect.h - ROW_H * 2.0).max(ROW_H);
+            if ui.key_pressed(cpui::Key::PageUp) {
+                session.log_scroll_y = (session.log_scroll_y - page).max(0.0);
+                session.auto_scroll = false;
+            }
+            if ui.key_pressed(cpui::Key::PageDown) {
+                session.log_scroll_y = (session.log_scroll_y + page).min(max_scroll);
+                session.auto_scroll = false;
+            }
+            if ui.key_pressed(cpui::Key::Home) {
+                session.log_scroll_y = 0.0;
+                session.auto_scroll = false;
+            }
+            if ui.key_pressed(cpui::Key::End) {
+                session.auto_scroll = true;
+            }
+        }
+    }
 }
 
 /// 判断日志内容是否像 JSON（去掉前缀后以 { 或 [ 开头且含双引号），用于高亮成绿色。

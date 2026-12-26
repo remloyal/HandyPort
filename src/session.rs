@@ -88,6 +88,8 @@ pub struct Session {
     pub log_hovered: bool,
     pub log_scroll_y: f32,
     pub log_scroll_drag: Option<f32>,
+    /// 上次左键点击的日志位置，用于双击选词。
+    pub log_last_click: Option<(Instant, LogPos)>,
     /// 暂停采集（丢弃暂停期间的接收数据）。
     pub paused: bool,
     // 日志搜索/过滤与自动保存
@@ -268,6 +270,7 @@ impl Session {
             log_hovered: false,
             log_scroll_y: 0.0,
             log_scroll_drag: None,
+            log_last_click: None,
             paused: false,
             log_search: String::new(),
             filter_log: false,
