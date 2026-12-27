@@ -1,8 +1,8 @@
-# 串口助手（Serial Port Assistant）
+# HandyPort（顺手端口）
 
 简体中文 | [English](README.en.md)
 
-一个 Windows 桌面端的 **COM 串口 / USB HID / 网络** 调试助手，使用 Rust 与 [cpui](https://github.com/DEEIX-AI/cpui) 0.4.3（CPU 渲染的即时模式 GUI）编写。功能与界面参考纸飞机（ComAssistant）、SuperCom 与 Winc，内置自定义协议解析、Modbus 主从站、数据可视化、Lua 脚本、日志导出与一键上传等能力。
+**HandyPort（顺手端口）** 是一个快捷方便、简单易用的 Windows 桌面端 **COM 串口 / USB HID / 网络** 调试助手，使用 Rust 与 [cpui](https://github.com/DEEIX-AI/cpui) 0.4.3（CPU 渲染的即时模式 GUI）编写。功能与界面参考纸飞机（ComAssistant）、SuperCom 与 Winc，内置自定义协议解析、Modbus 主从站、数据可视化、Lua 脚本、日志导出与一键上传等能力。
 
 ## 功能特性
 
@@ -88,7 +88,7 @@ cargo build --release
 cargo test
 ```
 
-发布版产物位于 `target/release/serial_port_assistant.exe`。`Cargo.toml` 中的 release 配置启用了 `opt-level = "z"`、LTO、`codegen-units = 1`、`panic = "abort"` 与 `strip = true` 以减小体积。
+发布版产物位于 `target/release/handyport.exe`。`Cargo.toml` 中的 release 配置启用了 `opt-level = "z"`、LTO、`codegen-units = 1`、`panic = "abort"` 与 `strip = true` 以减小体积。
 
 ### 基本使用
 
@@ -156,7 +156,7 @@ return "count=" .. count
 
 ## 数据目录与文件
 
-所有持久化数据保存在 `%APPDATA%\serial_port_assistant\`：
+所有持久化数据保存在 `%APPDATA%\handyport\`：
 
 | 文件 / 目录 | 内容 |
 | --- | --- |

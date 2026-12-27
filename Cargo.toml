@@ -1,9 +1,9 @@
 [package]
-name = "serial_port_assistant"
+name = "handyport"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
-description = "COM / USB HID / 网络串口调试助手，支持自定义解析、Modbus 与数据可视化"
+description = "HandyPort（顺手端口）— COM / USB HID / 网络调试助手，支持自定义解析、Modbus 与数据可视化"
 readme = "README.md"
 
 [dependencies]

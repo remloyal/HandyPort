@@ -1,4 +1,4 @@
-//! 本地持久化：发送历史与上传接口配置，存放在 %APPDATA%\serial_port_assistant。
+//! 本地持久化：发送历史与上传接口配置，存放在 %APPDATA%\handyport。
 
 use std::fs;
 use std::path::PathBuf;
@@ -16,7 +16,7 @@ const MAX_HISTORY: usize = 200;
 
 pub fn data_dir() -> PathBuf {
     match std::env::var_os("APPDATA") {
-        Some(dir) => PathBuf::from(dir).join("serial_port_assistant"),
+        Some(dir) => PathBuf::from(dir).join("handyport"),
         None => std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
     }
 }

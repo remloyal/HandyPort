@@ -1,8 +1,8 @@
-# Serial Port Assistant
+# HandyPort
 
 [English](README.en.md) | [简体中文](README.md)
 
-A Windows desktop debugging tool for **COM serial ports, USB HID devices, and network sockets**, written in Rust with [cpui](https://github.com/DEEIX-AI/cpui) 0.4.3 (a CPU-rendered immediate-mode GUI). Its features and interface are inspired by ComAssistant (纸飞机), SuperCom, and Winc. It includes custom protocol parsing, Modbus master/slave, data visualization, Lua scripting, log export, and one-click upload.
+**HandyPort** is a handy, approachable Windows desktop debugging tool for **COM serial ports, USB HID devices, and network sockets**, written in Rust with [cpui](https://github.com/DEEIX-AI/cpui) 0.4.3 (a CPU-rendered immediate-mode GUI). Its features and interface are inspired by ComAssistant (纸飞机), SuperCom, and Winc. It includes custom protocol parsing, Modbus master/slave, data visualization, Lua scripting, log export, and one-click upload.
 
 ## Features
 
@@ -88,7 +88,7 @@ cargo build --release
 cargo test
 ```
 
-The release binary is at `target/release/serial_port_assistant.exe`. The release profile in `Cargo.toml` enables `opt-level = "z"`, LTO, `codegen-units = 1`, `panic = "abort"`, and `strip = true` to reduce size.
+The release binary is at `target/release/handyport.exe`. The release profile in `Cargo.toml` enables `opt-level = "z"`, LTO, `codegen-units = 1`, `panic = "abort"`, and `strip = true` to reduce size.
 
 ### Basic Usage
 
@@ -156,7 +156,7 @@ return "count=" .. count
 
 ## Data Directory & Files
 
-All persistent data is stored in `%APPDATA%\serial_port_assistant\`:
+All persistent data is stored in `%APPDATA%\handyport\`:
 
 | File / Directory | Contents |
 | --- | --- |
