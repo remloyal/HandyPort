@@ -1254,7 +1254,7 @@ impl App {
             .drag_window()
             .children(|ui| {
                 ui.icon(IconName::Usb).text_color(accent);
-                ui.text(tr("HandyPort 顺手端口", "HandyPort"))
+                ui.text("HandyPort")
                     .font_semibold()
                     .text_size(13.0);
                 ui.spacer();

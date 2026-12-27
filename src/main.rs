@@ -27,7 +27,7 @@ fn main() {
         "system" => cpui::Appearance::System,
         _ => cpui::Appearance::Dark,
     };
-    let options = cpui::Options::new(if en { "HandyPort" } else { "HandyPort 顺手端口" })
+    let options = cpui::Options::new("HandyPort")
         .size(1240, 820)
         .min_size(900, 600)
         .appearance(appearance)
