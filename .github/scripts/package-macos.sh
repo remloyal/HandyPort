@@ -69,7 +69,6 @@ codesign --verify --deep --strict "$app"
 
 mkdir -p "$stage"
 cp -R "$app" "$stage/"
-cp README.md README.en.md LICENSE "$stage/"
 (cd dist && ditto -c -k --keepParent "$name" "$name.zip")
 (cd dist && shasum -a 256 "$name.zip" > "$name.zip.sha256")
 
