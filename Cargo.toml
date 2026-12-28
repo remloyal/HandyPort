@@ -1,6 +1,6 @@
 [package]
 name = "handyport"
-version = "0.1.0"
+version = "0.0.1"
 edition = "2024"
 license = "MIT"
 description = "HandyPort — 简单易用的 COM / USB HID / 网络调试助手，支持自定义解析、Modbus 与数据可视化"
