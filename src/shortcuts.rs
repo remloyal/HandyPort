@@ -363,14 +363,16 @@ mod tests {
 
     #[test]
     fn display_formats_shortcuts_and_unset() {
-        for (label, shortcut) in [
-            ("Ctrl+Q", Shortcut::new('q').ctrl()),
-            ("Alt+T", Shortcut::new('t').alt()),
-            ("F2", Shortcut::new(Key::F2)),
-            ("Ctrl+Shift+K", Shortcut::new('k').ctrl().shift()),
+        // 各平台修饰键符号不同（macOS 为 ⌃⌥⇧⌘），与 cpui 的格式化保持一致即可
+        for shortcut in [
+            Shortcut::new('q').ctrl(),
+            Shortcut::new('t').alt(),
+            Shortcut::new(Key::F2),
+            Shortcut::new('k').ctrl().shift(),
         ] {
             let binding = KeyBinding::from_shortcut(shortcut).unwrap();
-            assert_eq!(binding.display(), label);
+            assert_eq!(binding.display(), shortcut.to_string());
+            assert!(!binding.display().is_empty());
         }
         let empty = KeyBinding::default();
         assert!(empty.is_empty());
