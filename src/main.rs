@@ -28,6 +28,8 @@ fn main() {
         _ => cpui::Appearance::Dark,
     };
     let options = cpui::Options::new("HandyPort")
+        .icon(app::app_icon().clone())
+        .app_id("com.remloyal.HandyPort")
         .size(1240, 820)
         .min_size(900, 600)
         .appearance(appearance)

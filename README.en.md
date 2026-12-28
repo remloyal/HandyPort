@@ -1,5 +1,7 @@
 # HandyPort
 
+<img src="assets/icon.png" width="96" alt="HandyPort icon">
+
 [English](README.en.md) | [简体中文](README.md)
 
 **HandyPort** is a handy, approachable Windows desktop debugging tool for **COM serial ports, USB HID devices, and network sockets**, written in Rust with [cpui](https://github.com/DEEIX-AI/cpui) 0.4.3 (a CPU-rendered immediate-mode GUI). Its features and interface are inspired by ComAssistant (纸飞机), SuperCom, and Winc. It includes custom protocol parsing, Modbus master/slave, data visualization, Lua scripting, log export, and one-click upload.

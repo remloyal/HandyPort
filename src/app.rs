@@ -1,9 +1,9 @@
 //! 应用界面：会话标签栏、连接栏、接收/波形区、发送区与多会话管理。
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use cpui::{Appearance, FileDialog, IconName, Key, KeyCode, Shortcut, Ui};
+use cpui::{Appearance, Bitmap, FileDialog, IconName, Key, KeyCode, Shortcut, Ui};
 
 use crate::session::{
     DEFAULT_TIME_FORMAT, EntryKind, FrameMode, Kind, Protocol, Session, Status, VizMode,
@@ -37,6 +37,25 @@ use crate::ui::palette::{PaletteAction, command_palette_ui};
 use crate::ui::selection_background;
 use crate::ui::send::{custom_ui, modbus_ui, send_ui};
 use crate::ui::viz::{curve_ui, image_ui, spectrum_ui, values_ui};
+
+static APP_ICON: OnceLock<Bitmap> = OnceLock::new();
+static TITLEBAR_ICON: OnceLock<Bitmap> = OnceLock::new();
+
+/// 应用图标：嵌入的 512px PNG，用于窗口/任务栏图标。
+pub(crate) fn app_icon() -> &'static Bitmap {
+    APP_ICON.get_or_init(|| {
+        Bitmap::from_png(include_bytes!("../assets/icon.png"))
+            .expect("embedded app icon is a valid PNG")
+    })
+}
+
+/// 标题栏 20px 图标：使用放大核心细节的小尺寸版本。
+fn titlebar_icon() -> &'static Bitmap {
+    TITLEBAR_ICON.get_or_init(|| {
+        Bitmap::from_png(include_bytes!("../assets/icon-small.png"))
+            .expect("embedded titlebar icon is a valid PNG")
+    })
+}
 
 pub struct HidPanel {
     pub loaded: bool,
@@ -1243,7 +1262,6 @@ impl App {
 
     /// 自绘标题栏：左侧应用图标与标题，右侧最小化/最大化/关闭按钮。
     fn titlebar_ui(&mut self, ui: &mut Ui<'_>) {
-        let accent = ui.theme().accent;
         ui.row()
             .w_fill()
             .h(36.0)
@@ -1253,7 +1271,7 @@ impl App {
             .bg_surface()
             .drag_window()
             .children(|ui| {
-                ui.icon(IconName::Usb).text_color(accent);
+                ui.image(titlebar_icon()).size(20, 20);
                 ui.text("HandyPort")
                     .font_semibold()
                     .text_size(13.0);

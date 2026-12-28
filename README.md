@@ -1,5 +1,7 @@
 # HandyPort
 
+<img src="assets/icon.png" width="96" alt="HandyPort icon">
+
 简体中文 | [English](README.en.md)
 
 **HandyPort** 是一个快捷方便、简单易用的 Windows 桌面端 **COM 串口 / USB HID / 网络** 调试助手，使用 Rust 与 [cpui](https://github.com/DEEIX-AI/cpui) 0.4.3（CPU 渲染的即时模式 GUI）编写。功能与界面参考纸飞机（ComAssistant）、SuperCom 与 Winc，内置自定义协议解析、Modbus 主从站、数据可视化、Lua 脚本、日志导出与一键上传等能力。
