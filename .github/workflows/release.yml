@@ -23,7 +23,25 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Test
-        run: cargo test --locked
+        shell: pwsh
+        run: |
+          cargo test --locked --no-fail-fast 2>&1 | Tee-Object -FilePath test-windows.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload test log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-log-windows
+          path: test-windows.log
+
+      - name: Show test failures
+        if: failure()
+        shell: pwsh
+        run: |
+          if (Test-Path test-windows.log) {
+            Get-Content test-windows.log -Tail 80 | ForEach-Object { Write-Output "::error::$_" }
+          }
 
       - name: Build release
         run: cargo build --release --locked
@@ -66,7 +84,27 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Test
-        run: cargo test --locked
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --locked --no-fail-fast 2>&1 | tee test-macos.log
+
+      - name: Upload test log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-log-macos
+          path: test-macos.log
+
+      - name: Show test failures
+        if: failure()
+        shell: bash
+        run: |
+          if [ -s test-macos.log ]; then
+            tail -n 80 test-macos.log | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+          fi
 
       - name: Build release (arm64)
         run: cargo build --release --locked --target aarch64-apple-darwin
