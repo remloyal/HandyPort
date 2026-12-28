@@ -87,11 +87,7 @@ pub(crate) fn log_history_dialog_ui(
                     .small()
                     .clicked()
                 {
-                    let _ = std::fs::create_dir_all(&dir);
-                    #[cfg(windows)]
-                    {
-                        let _ = std::process::Command::new("explorer").arg(&dir).spawn();
-                    }
+                    crate::ui::open_in_file_manager(&dir);
                 }
                 if ui.button(tr("刷新", "Refresh")).small().clicked() {
                     files = list_saved_logs(&dir);

@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   build-windows:
-    name: Build & Release (Windows x64)
+    name: Build (Windows x64)
     runs-on: windows-latest
     steps:
       - name: Checkout
@@ -49,6 +49,56 @@ jobs:
           path: |
             dist/*.zip
             dist/*.sha256
+
+  build-macos:
+    name: Build (macOS universal)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Test
+        run: cargo test --locked
+
+      - name: Build release (arm64)
+        run: cargo build --release --locked --target aarch64-apple-darwin
+
+      - name: Build release (x64)
+        run: cargo build --release --locked --target x86_64-apple-darwin
+
+      - name: Package app bundle
+        run: bash .github/scripts/package-macos.sh "${{ github.ref_name }}"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: HandyPort-macos-universal
+          path: |
+            dist/*.zip
+            dist/*.sha256
+
+  create-release:
+    name: Create GitHub Release
+    needs: [build-windows, build-macos]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: HandyPort-*
+          path: dist
+          merge-multiple: true
+
+      - name: List files
+        run: ls -lh dist
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2

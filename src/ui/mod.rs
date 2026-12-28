@@ -17,6 +17,19 @@ pub mod send_templates;
 pub mod settings;
 pub mod viz;
 
+/// 在系统文件管理器中打开目录（Windows 资源管理器 / macOS Finder / Linux xdg-open）。
+pub(crate) fn open_in_file_manager(path: &std::path::Path) {
+    let _ = std::fs::create_dir_all(path);
+    #[cfg(windows)]
+    let _ = std::process::Command::new("explorer").arg(path).spawn();
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open").arg(path).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let _ = std::process::Command::new("xdg-open").arg(path).spawn();
+    #[cfg(not(any(windows, unix)))]
+    let _ = path;
+}
+
 /// 列表选中行背景：在明暗主题下都带明显的强调色。
 pub(crate) fn selection_background(theme: &Theme) -> Color {
     if theme.is_dark() {

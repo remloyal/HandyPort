@@ -1,4 +1,4 @@
-//! 关键字通知：Windows 下发出提示音并闪烁任务栏。
+//! 关键字通知：Windows 下发出提示音并闪烁任务栏，macOS 下播放提示音。
 
 use cpui::Ui;
 
@@ -43,5 +43,12 @@ pub fn alert(ui: &Ui<'_>) {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+pub fn alert(_ui: &Ui<'_>) {
+    let _ = std::process::Command::new("afplay")
+        .arg("/System/Library/Sounds/Glass.aiff")
+        .spawn();
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn alert(_ui: &Ui<'_>) {}

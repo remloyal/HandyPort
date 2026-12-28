@@ -4,7 +4,7 @@
 
 [English](README.en.md) | [简体中文](README.md)
 
-**HandyPort** is a handy, approachable Windows desktop debugging tool for **COM serial ports, USB HID devices, and network sockets**, written in Rust with [cpui](https://github.com/DEEIX-AI/cpui) 0.4.3 (a CPU-rendered immediate-mode GUI). Its features and interface are inspired by ComAssistant (纸飞机), SuperCom, and Winc. It includes custom protocol parsing, Modbus master/slave, data visualization, Lua scripting, log export, and one-click upload.
+**HandyPort** is a handy, approachable Windows / macOS desktop debugging tool for **COM serial ports, USB HID devices, and network sockets**, written in Rust with [cpui](https://github.com/DEEIX-AI/cpui) 0.4.3 (a CPU-rendered immediate-mode GUI). Its features and interface are inspired by ComAssistant (纸飞机), SuperCom, and Winc. It includes custom protocol parsing, Modbus master/slave, data visualization, Lua scripting, log export, and one-click upload.
 
 ## Features
 
@@ -72,10 +72,10 @@ Switched via main-area tabs, each occupying the full content area:
 
 ### Requirements
 
-- Windows 10 / 11 (x64)
+- Windows 10 / 11 (x64) or macOS 11+
 - Rust 1.89 or newer (`edition = "2024"`; minimum required by cpui)
-- MSVC build tools (Visual Studio Build Tools)
-- No CMake / C compiler needed: `hidapi` uses the pure-Rust `windows-native` backend
+- Windows: MSVC build tools (Visual Studio Build Tools); no CMake / C compiler needed (`hidapi` uses the pure-Rust `windows-native` backend)
+- macOS: Xcode Command Line Tools (to compile the C code in `hidapi` and Lua)
 
 ### Build & Run
 
@@ -90,7 +90,9 @@ cargo build --release
 cargo test
 ```
 
-The release binary is at `target/release/handyport.exe`. The release profile in `Cargo.toml` enables `opt-level = "z"`, LTO, `codegen-units = 1`, `panic = "abort"`, and `strip = true` to reduce size.
+The release binary is at `target/release/handyport.exe` (`target/release/handyport` on macOS). The release profile in `Cargo.toml` enables `opt-level = "z"`, LTO, `codegen-units = 1`, `panic = "abort"`, and `strip = true` to reduce size.
+
+Pushing a `v*` tag runs GitHub Actions to test, build and publish: a Windows x64 portable zip and a macOS universal (arm64 + x64) `.app` zip, each with a SHA256 checksum file.
 
 ### Basic Usage
 
@@ -158,7 +160,10 @@ return "count=" .. count
 
 ## Data Directory & Files
 
-All persistent data is stored in `%APPDATA%\handyport\`:
+All persistent data is stored in the user data directory:
+
+- Windows: `%APPDATA%\handyport\`
+- macOS: `~/Library/Application Support/handyport/`
 
 | File / Directory | Contents |
 | --- | --- |
@@ -205,11 +210,13 @@ src/
 
 ## Known Limitations & Roadmap
 
-- Windows only (depends on `hidapi`'s `windows-native` backend and Windows notification APIs).
+- Supports Windows 10 / 11 and macOS 11+; no prebuilt Linux packages.
+- The macOS build is ad-hoc signed and not notarized by Apple, so the first launch may require right-click → Open in Finder.
+- Keyword alerts on macOS only play a sound; the Dock icon does not bounce.
 - Logs are single-line; very long lines are clipped on the right instead of wrapping.
 - UI strings support Chinese and English, but some log, status, and error messages remain in Chinese.
 - Not yet implemented: system tray, online update, plugin system; binary protocol templates are deferred.
-- Installer creation and code signing are currently out of scope.
+- Windows installer creation and code signing are currently out of scope (CI provides portable zips).
 
 ## Acknowledgements
 

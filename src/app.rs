@@ -349,7 +349,23 @@ fn system_prefers_dark() -> bool {
     result == 0 && data == 0
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn system_prefers_dark() -> bool {
+    static DARK: OnceLock<bool> = OnceLock::new();
+    *DARK.get_or_init(|| {
+        std::process::Command::new("defaults")
+            .args(["read", "-g", "AppleInterfaceStyle"])
+            .output()
+            .map(|out| {
+                String::from_utf8_lossy(&out.stdout)
+                    .trim()
+                    .eq_ignore_ascii_case("Dark")
+            })
+            .unwrap_or(false)
+    })
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn system_prefers_dark() -> bool {
     false
 }

@@ -222,20 +222,12 @@ fn data_tab(ui: &mut Ui<'_>, app: &mut App) {
         .button(tr("打开数据目录", "Open Data Directory"))
         .small()
         .tooltip(tr(
-            "在文件资源管理器中打开配置与日志所在目录",
-            "Open the config and log directory in File Explorer",
+            "在文件管理器中打开配置与日志所在目录",
+            "Open the config and log directory in the file manager",
         ))
         .clicked()
     {
-        let _ = std::fs::create_dir_all(&dir);
-        #[cfg(windows)]
-        {
-            let _ = std::process::Command::new("explorer").arg(&dir).spawn();
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = &dir;
-        }
+        crate::ui::open_in_file_manager(&dir);
     }
     ui.separator();
     ui.text(tr("配置备份", "Config Backup")).text_sm().muted();

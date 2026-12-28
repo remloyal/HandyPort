@@ -1,4 +1,4 @@
-//! 本地持久化：发送历史与上传接口配置，存放在 %APPDATA%\handyport。
+//! 本地持久化：发送历史与上传接口配置，存放在各平台的用户数据目录下。
 
 use std::fs;
 use std::path::PathBuf;
@@ -14,11 +14,30 @@ use crate::transport::{ComConfig, HidConfig, NetConfig};
 
 const MAX_HISTORY: usize = 200;
 
+/// 数据目录：Windows 为 `%APPDATA%\handyport`，macOS 为 `~/Library/Application Support/handyport`，
+/// 其他 Unix 为 `$XDG_DATA_HOME/handyport` 或 `~/.local/share/handyport`。
 pub fn data_dir() -> PathBuf {
-    match std::env::var_os("APPDATA") {
-        Some(dir) => PathBuf::from(dir).join("handyport"),
-        None => std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+    #[cfg(windows)]
+    if let Some(dir) = std::env::var_os("APPDATA") {
+        return PathBuf::from(dir).join("handyport");
     }
+    #[cfg(target_os = "macos")]
+    if let Some(home) = std::env::var_os("HOME") {
+        return PathBuf::from(home)
+            .join("Library")
+            .join("Application Support")
+            .join("handyport");
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        if let Some(dir) = std::env::var_os("XDG_DATA_HOME") {
+            return PathBuf::from(dir).join("handyport");
+        }
+        if let Some(home) = std::env::var_os("HOME") {
+            return PathBuf::from(home).join(".local").join("share").join("handyport");
+        }
+    }
+    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
 }
 
 fn history_path() -> PathBuf {

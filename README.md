@@ -4,7 +4,7 @@
 
 简体中文 | [English](README.en.md)
 
-**HandyPort** 是一个快捷方便、简单易用的 Windows 桌面端 **COM 串口 / USB HID / 网络** 调试助手，使用 Rust 与 [cpui](https://github.com/DEEIX-AI/cpui) 0.4.3（CPU 渲染的即时模式 GUI）编写。功能与界面参考纸飞机（ComAssistant）、SuperCom 与 Winc，内置自定义协议解析、Modbus 主从站、数据可视化、Lua 脚本、日志导出与一键上传等能力。
+**HandyPort** 是一个快捷方便、简单易用的 Windows / macOS 桌面端 **COM 串口 / USB HID / 网络** 调试助手，使用 Rust 与 [cpui](https://github.com/DEEIX-AI/cpui) 0.4.3（CPU 渲染的即时模式 GUI）编写。功能与界面参考纸飞机（ComAssistant）、SuperCom 与 Winc，内置自定义协议解析、Modbus 主从站、数据可视化、Lua 脚本、日志导出与一键上传等能力。
 
 ## 功能特性
 
@@ -72,10 +72,10 @@
 
 ### 环境要求
 
-- Windows 10 / 11（x64）
+- Windows 10 / 11（x64）或 macOS 11+
 - Rust 1.89 或更高（`edition = "2024"`，cpui 最低要求）
-- MSVC 构建工具（Visual Studio Build Tools）
-- 不需要 CMake / C 编译器：`hidapi` 启用了纯 Rust 的 `windows-native` 后端
+- Windows：MSVC 构建工具（Visual Studio Build Tools）；不需要 CMake / C 编译器（`hidapi` 启用纯 Rust 的 `windows-native` 后端）
+- macOS：Xcode Command Line Tools（用于编译 `hidapi` 与 Lua 的 C 代码）
 
 ### 构建与运行
 
@@ -90,7 +90,9 @@ cargo build --release
 cargo test
 ```
 
-发布版产物位于 `target/release/handyport.exe`。`Cargo.toml` 中的 release 配置启用了 `opt-level = "z"`、LTO、`codegen-units = 1`、`panic = "abort"` 与 `strip = true` 以减小体积。
+发布版产物位于 `target/release/handyport.exe`（macOS 为 `target/release/handyport`）。`Cargo.toml` 中的 release 配置启用了 `opt-level = "z"`、LTO、`codegen-units = 1`、`panic = "abort"` 与 `strip = true` 以减小体积。
+
+推送 `v*` 标签后，GitHub Actions 会自动测试、构建并发布：Windows x64 便携 zip 与 macOS universal（arm64 + x64）`.app` zip，附带 SHA256 校验文件。
 
 ### 基本使用
 
@@ -158,7 +160,10 @@ return "count=" .. count
 
 ## 数据目录与文件
 
-所有持久化数据保存在 `%APPDATA%\handyport\`：
+所有持久化数据保存在用户数据目录：
+
+- Windows：`%APPDATA%\handyport\`
+- macOS：`~/Library/Application Support/handyport/`
 
 | 文件 / 目录 | 内容 |
 | --- | --- |
@@ -205,11 +210,13 @@ src/
 
 ## 已知限制与路线图
 
-- 仅支持 Windows（依赖 `hidapi` 的 `windows-native` 后端与 Windows 提示 API）。
+- 支持 Windows 10 / 11 与 macOS 11+；Linux 未提供预编译包。
+- macOS 包为 ad-hoc 签名、未做 Apple 公证，首次打开可能需要在访达中右键 → 打开。
+- macOS 下关键字提示仅播放提示音，不闪烁 Dock 图标。
 - 日志为单行显示，超长行在右侧裁剪，不自动折行。
 - 界面文案支持中英文，但部分日志、状态及错误消息仍为中文。
 - 尚未实现：系统托盘、在线更新、插件系统；二进制协议模板暂缓。
-- 安装包制作与代码签名暂不在计划内。
+- Windows 安装包制作与代码签名暂不在计划内（CI 提供便携包）。
 
 ## 致谢
 
